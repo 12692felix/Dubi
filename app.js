@@ -136,6 +136,7 @@ function getActiveChat() { return getChat(activeChatId); }
 function lastMessage(chat) { return chat.messages[chat.messages.length - 1] || null; }
 function findMsg(chat, id) { return chat ? chat.messages.find(m => m.id === id) || null : null; }
 
+// Text shown in sidebar previews, reply quotes, pinned bar, etc.
 function previewText(msg) {
     if (msg.deleted) return msg.sender === 'me' ? '🚫 You deleted this message' : '🚫 This message was deleted';
     return msg.text;
@@ -173,6 +174,7 @@ function startOfDay(ts) {
     return d.getTime();
 }
 
+// 0 = today, 1 = yesterday, ...
 function dayDiff(ts) {
     return Math.round((startOfDay(Date.now()) - startOfDay(ts)) / 86400000);
 }
@@ -203,6 +205,7 @@ function newId() {
     return 'm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 }
 
+// pending = clock, sent = 1 grey tick, delivered = 2 grey ticks, read = 2 blue ticks
 function tickIcon(status) {
     if (status === 'pending') {
         return '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><path d="M8 4.6V8l2.3 1.5"/></svg>';
@@ -303,6 +306,7 @@ function unlockAudio() {
     } catch (e) { /* no audio */ }
 }
 
+// Browsers only allow sound after the user has clicked/typed once
 function playSound(kind) {
     if (!SOUND_ON || !audioCtx || audioCtx.state !== 'running') return;
     const notes = kind === 'in' ? [[880, 0], [1175, 0.09]] : [[660, 0]];
@@ -414,6 +418,7 @@ function showPanel(chat) {
     renderHeaderStatus();
 }
 
+// Clears anything tied to the chat you are leaving
 function resetTransientUI() {
     hidePopover();
     closeEmojiPicker();
@@ -435,6 +440,7 @@ function openChat(id) {
     activeChatId = id;
     newWhileScrolled = 0;
 
+    // Remember where the unread messages begin so we can draw the divider
     divider = null;
     if (chat.unread > 0) {
         const first = chat.messages[Math.max(0, chat.messages.length - chat.unread)];
@@ -526,6 +532,9 @@ function buildBubble(chat, msg, isFirstInGroup) {
     return el;
 }
 
+// mode: 'open'   -> jump to the unread divider (or bottom)
+//       'bottom' -> always scroll to the bottom (you just sent something)
+//       'keep'   -> stay at the bottom if you were there, otherwise don't move
 function renderMessages(mode = 'keep') {
     const container = $('messages');
     const wasAtBottom = distanceFromBottom() < 60;
@@ -563,6 +572,7 @@ function renderMessages(mode = 'keep') {
             frag.appendChild(el);
         }
 
+        // Tail only on the first bubble of a group from the same sender
         const isFirstInGroup = newDay || dividerHere || prev.sender !== msg.sender;
         frag.appendChild(buildBubble(chat, msg, isFirstInGroup));
         prev = msg;
@@ -601,12 +611,13 @@ function scrollToBottom() {
     c.scrollTo({ top: c.scrollHeight, behavior: 'smooth' });
 }
 
+// Scroll to a message and flash it (used by reply quotes, pinned bar, starred list)
 function scrollToMessage(id) {
     const el = document.querySelector(`#messages [data-msg-id="${id}"]`);
     if (!el) return false;
     el.scrollIntoView({ block: 'center', behavior: 'smooth' });
     el.classList.remove('flash');
-    void el.offsetWidth;
+    void el.offsetWidth; // restart the animation
     el.classList.add('flash');
     setTimeout(() => el.classList.remove('flash'), 1800);
     return true;
@@ -621,7 +632,7 @@ function sendMessage() {
 
     const input = $('messageInput');
     const text = input.value.trim();
-    if (text === '') return;
+    if (text === '') return; // Don't send empty messages
 
     if (composerMode && composerMode.type === 'edit') {
         commitEdit(chat, text);
@@ -633,7 +644,7 @@ function sendMessage() {
         text: text,
         sender: 'me',
         timestamp: Date.now(),
-        status: 'pending'
+        status: 'pending' // clock icon until the "server" accepts it
     };
 
     if (composerMode && composerMode.type === 'reply') {
@@ -656,6 +667,8 @@ function sendMessage() {
     dispatchMessage(chat.id, msg.id, { reply: true });
 }
 
+// Fake network: pending -> sent -> delivered -> read.  Does nothing while offline;
+// flushPending() picks it up again when the connection comes back.
 function dispatchMessage(chatId, msgId, opts = {}) {
     if (!navigator.onLine) return;
     later(() => setMessageStatus(chatId, msgId, 'sent'), 300);
@@ -681,6 +694,7 @@ function setMessageStatus(chatId, msgId, status) {
     }
     saveData();
 
+    // Update the tick in place so the chat doesn't jump/scroll
     if (chatId === activeChatId) {
         const el = document.querySelector(`#messages [data-msg-id="${msgId}"] .ticks`);
         if (el) {
@@ -691,6 +705,7 @@ function setMessageStatus(chatId, msgId, status) {
     renderSidebar();
 }
 
+// Sends everything that is still waiting (after reconnecting / after a refresh)
 function flushPending() {
     if (!navigator.onLine || !isActiveTab) return;
     chats.forEach(chat => {
@@ -724,16 +739,16 @@ function scheduleReply(chatId) {
     if (!navigator.onLine) { chatsNeedingReply.add(chatId); return; }
 
     replyPending.add(chatId);
-    const count = Math.random() < 0.3 ? 2 : 1;
+    const count = Math.random() < 0.3 ? 2 : 1; // sometimes they send two messages in a row
 
-    later(() => goOnline(chatId, 40000), 1400);
-    later(() => typeAndSend(chatId, count), 2600);
+    later(() => goOnline(chatId, 40000), 1400);          // they open the app
+    later(() => typeAndSend(chatId, count), 2600);       // then start typing
 }
 
 function abortReply(chatId) {
     setTyping(chatId, false);
     replyPending.delete(chatId);
-    chatsNeedingReply.add(chatId);
+    chatsNeedingReply.add(chatId); // try again once we're back online
 }
 
 function typeAndSend(chatId, remaining) {
@@ -761,6 +776,7 @@ function receiveMessage(chatId, text) {
     const chat = getChat(chatId);
     if (!chat) return;
 
+    // They can't reply without having read everything we sent
     const now = Date.now();
     chat.messages.forEach(m => {
         if (m.sender === 'me' && !m.deleted && m.status !== 'pending' && m.status !== 'read') {
@@ -777,6 +793,7 @@ function receiveMessage(chatId, text) {
     const viewing = isViewing(chatId);
     if (!viewing) {
         chat.unread += 1;
+        // Chat is open but the tab isn't focused: show the divider at the first missed message
         if (activeChatId === chatId && !divider) divider = { chatId, msgId: msg.id };
     }
     saveData();
@@ -793,6 +810,7 @@ function receiveMessage(chatId, text) {
     }
 }
 
+// The contact reacts to one of your messages
 function contactReact(chatId, msgId) {
     if (!navigator.onLine) return;
     const chat = getChat(chatId);
@@ -815,6 +833,7 @@ function hidePopover() {
 
 function isPopoverOpen() { return !$('popover').classList.contains('hidden'); }
 
+// opts: { anchor (element) | point {x,y}, alignRight, reactBar: {current, onPick, onMore}, items: [{label, icon, danger, action}] }
 function showPopover(opts) {
     const pop = $('popover');
     pop.innerHTML = '';
@@ -858,6 +877,7 @@ function showPopover(opts) {
         pop.appendChild(menu);
     }
 
+    // Measure first, then place it inside the viewport
     pop.style.left = '0px';
     pop.style.top = '0px';
     pop.classList.remove('hidden');
@@ -909,6 +929,7 @@ function messageMenuItems(chat, msg) {
     return items;
 }
 
+// anchor: the chevron button (or null when right-clicking, then `point` is used)
 function openMessageMenu(id, anchor, point) {
     const chat = getActiveChat();
     const msg = findMsg(chat, id);
@@ -930,6 +951,7 @@ function openMessageMenu(id, anchor, point) {
     });
 }
 
+// ---- reactions ----
 function toggleReaction(id, emoji) {
     const chat = getActiveChat();
     const msg = findMsg(chat, id);
@@ -942,6 +964,7 @@ function toggleReaction(id, emoji) {
     renderMessages('keep');
 }
 
+// ---- star ----
 function toggleStar(ids) {
     const chat = getActiveChat();
     const msgs = ids.map(id => findMsg(chat, id)).filter(m => m && !m.deleted);
@@ -954,6 +977,7 @@ function toggleStar(ids) {
     showToast(allStarred ? 'Removed from starred messages' : 'Added to starred messages');
 }
 
+// ---- reply ----
 function startReply(id) {
     const chat = getActiveChat();
     if (!findMsg(chat, id)) return;
@@ -962,6 +986,7 @@ function startReply(id) {
     $('messageInput').focus();
 }
 
+// ---- edit ----
 function startEdit(id) {
     const chat = getActiveChat();
     const msg = findMsg(chat, id);
@@ -1005,6 +1030,7 @@ function cancelComposerMode() {
     renderComposerBar();
 }
 
+// The bar above the text box that shows what you're replying to / editing
 function renderComposerBar() {
     const bar = $('composerBar');
     const container = $('messages');
@@ -1037,6 +1063,7 @@ function renderComposerBar() {
     updateScrollButton();
 }
 
+// ---- copy ----
 function copyToClipboard(text) {
     const fallback = () => {
         const ta = document.createElement('textarea');
@@ -1045,7 +1072,7 @@ function copyToClipboard(text) {
         ta.style.opacity = '0';
         document.body.appendChild(ta);
         ta.select();
-        try { document.execCommand('copy'); } catch (e) { }
+        try { document.execCommand('copy'); } catch (e) { /* ignore */ }
         ta.remove();
     };
     if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -1068,12 +1095,14 @@ function copyMessages(ids) {
     exitSelectMode();
 }
 
+// ---- pin ----
 const PIN_OPTIONS = [
     { label: '24 hours', ms: 24 * 3600 * 1000 },
     { label: '7 days', ms: 7 * 24 * 3600 * 1000 },
     { label: '30 days', ms: 30 * 24 * 3600 * 1000 }
 ];
 
+// Active pins only: drops expired ones and ones whose message is gone/deleted
 function activePins(chat) {
     const now = Date.now();
     const before = chat.pins.length;
@@ -1105,6 +1134,7 @@ function togglePin(id) {
         label.querySelector('input').addEventListener('change', () => { chosen = i; });
         body.appendChild(label);
     });
+    // 7 days is WhatsApp's default
     openModal({
         title: 'Choose how long your pin lasts',
         body,
@@ -1147,6 +1177,7 @@ function renderPinnedBar() {
     bar.classList.remove('hidden');
 }
 
+// ---- delete ----
 function openDeleteModal(ids) {
     const chat = getActiveChat();
     const msgs = chat.messages.filter(m => ids.includes(m.id));
@@ -1196,6 +1227,7 @@ function performDelete(ids, everyone) {
     showToast(ids.length === 1 ? 'Message deleted' : `${ids.length} messages deleted`);
 }
 
+// ---- forward ----
 function openForwardModal(ids) {
     const source = getActiveChat();
     const msgs = source.messages.filter(m => ids.includes(m.id) && !m.deleted);
@@ -1276,7 +1308,7 @@ function doForward(msgs, chatIds) {
                 id: newId(),
                 text: m.text,
                 sender: 'me',
-                timestamp: Date.now() + i,
+                timestamp: Date.now() + i, // keeps the order stable
                 status: 'pending',
                 forwarded: true
             };
@@ -1294,6 +1326,7 @@ function doForward(msgs, chatIds) {
     showToast(msgs.length === 1 ? 'Message forwarded' : 'Messages forwarded');
 }
 
+// ---- message info ----
 function openInfoModal(id) {
     const chat = getActiveChat();
     const msg = findMsg(chat, id);
@@ -1358,6 +1391,7 @@ function toggleSelect(id) {
 function updateSelectHeader() {
     const chat = getActiveChat();
     if (!chat) return;
+    // Drop selections that no longer exist
     [...selectedIds].forEach(id => { if (!findMsg(chat, id)) selectedIds.delete(id); });
 
     const sel = orderedSelected(chat);
@@ -1403,6 +1437,7 @@ function closeStarred() {
 // ------------------------------------------
 function isModalOpen() { return !$('modalOverlay').classList.contains('hidden'); }
 
+// opts: { title, body (Element|null), buttons:[{label, kind, onClick, disabled, ref}], stacked }
 function openModal(opts) {
     const modal = $('modal');
     modal.innerHTML = '';
@@ -1445,10 +1480,11 @@ function closeModal() {
 // ------------------------------------------
 // 15. EMOJI PICKER
 // ------------------------------------------
+// Each entry is "emoji keywords", entries separated by |
 const EMOJI_CATEGORIES = [
-    { name: 'Smileys', icon: '😀', items: '😀 grin smile happy|😃 smile happy|😄 laugh happy|😁 beam grin|😆 laughing|😅 sweat nervous|🤣 rofl lol laughing|😂 joy tears lol|🙂 slight smile|😉 wink|😊 blush happy|😇 angel halo|🥰 love hearts|😍 heart eyes love|🤩 star struck wow|😘 kiss|😋 yum tasty|😛 tongue|😜 crazy wink|🤪 zany|🤔 thinking hmm|🤐 zipper quiet|😐 neutral|😑 expressionless|😶 silent|😏 smirk|😒 unamused|🙄 eye roll|😬 grimace|😌 relieved|😔 pensive sad|😴 sleep tired|🤒 sick|🤕 hurt|🤢 nauseated|🤮 vomit|🥵 hot|🥶 cold|😎 cool sunglasses|🤓 nerd|😕 confused|😟 worried|😮 surprised wow|😲 astonished|😳 flushed|🥺 pleading|😢 cry sad|😭 sob crying|😱 scream scared|😖 confounded|😞 disappointed|😤 triumph|😠 angry|😡 mad|🤬 cursing|😈 devil|💀 skull dead|💩 poop|🤡 clown|👻 ghost|👽 alien|🤖 robot' },
+    { name: 'Smileys', icon: '😀', items: '😀 grin smile happy|😃 smile happy|😄 laugh happy|😁 beam grin|😆 laughing|😅 sweat nervous|🤣 rofl lol laughing|😂 joy tears lol|🙂 slight smile|😉 wink|😊 blush happy|😇 angel halo|🥰 love hearts|😍 heart eyes love|🤩 star struck wow|😘 kiss|😋 yum tasty|😛 tongue|😜 crazy wink|🤪 zany|🤔 thinking hmm|🤐 zipper quiet|😐 neutral|😑 expressionless|😶 silent|😏 smirk|😒 unamused|🙄 eye roll|😬 grimace|😌 relieved|😔 pensive sad|😴 sleep tired|🤒 sick|🤕 hurt|🤢 nauseated|🤮 vomit|🥵 hot|🥶 cold|😎 cool sunglasses|🤓 nerd|😕 confused|😟 worried|😮 surprised wow|😲 astonished|😳 flushed|🥺 pleading|😢 cry sad|😭 sob crying|😱 scream scared|😖 confounded|😞 disappointed|😤 triumph|😡 angry|😠 mad|🤬 cursing|😈 devil|💀 skull dead|💩 poop|🤡 clown|👻 ghost|👽 alien|🤖 robot' },
     { name: 'Gestures', icon: '👍', items: '👍 thumbs up like yes good|👎 thumbs down dislike no|👌 ok perfect|✌️ peace victory|🤞 fingers crossed luck|🤟 love you|🤘 rock|🤙 call me|👈 left|👉 right|👆 up|👇 down|☝️ point up|✋ hand stop high five|🖐️ hand|👋 wave hi bye hello|👏 clap applause|🙌 raised hands praise|🤝 handshake deal|🙏 pray thanks please|💪 muscle strong flex|🫶 heart hands|✍️ writing|💅 nails|🤳 selfie|👀 eyes look|🧠 brain smart' },
-    { name: 'Hearts & symbols', icon: '❤️', items: '❤️ red heart love|🧡 orange heart|💛 yellow heart|💚 green heart|💙 blue heart|💜 purple heart|🖤 black heart|🤍 white heart|💔 broken heart|❣️ heart exclamation|💕 two hearts|💞 revolving hearts|💓 beating heart|💗 growing heart|💖 sparkling heart|💘 cupid arrow|💝 gift heart|💯 hundred perfect|💢 anger|💥 boom collision|💫 dizzy|💦 sweat drops water|💨 dash wind|🔥 fire hot lit|✨ sparkles shine|⭐ star|🌟 glowing star|🎉 party tada celebrate|🎊 confetti|✅ check done yes|❌ cross no wrong|❗ exclamation|❓ question|⚠️ warning|🚫 prohibited no|➡️ right arrow|⬅️ left arrow' },
+    { name: 'Hearts & symbols', icon: '❤️', items: '❤️ red heart love|🧡 orange heart|💛 yellow heart|💚 green heart|💙 blue heart|💜 purple heart|🖤 black heart|🤍 white heart|💔 broken heart|❣️ heart exclamation|💕 two hearts|💞 revolving hearts|💓 beating heart|💗 growing heart|💖 sparkling heart|💘 cupid arrow|💝 gift heart|💯 hundred perfect|💢 anger|💥 boom collision|💫 dizzy|💦 sweat drops water|💨 dash wind|🔥 fire hot lit|✨ sparkles shine|⭐ star|🌟 glowing star|🎉 party tada celebrate|🎊 confetti|✅ check done yes|❌ cross no wrong|❗ exclamation|❓ question|⚠️ warning|🚫 prohibited no|➕ plus|➖ minus' },
     { name: 'Animals', icon: '🐶', items: '🐶 dog puppy|🐱 cat kitten|🐭 mouse|🐹 hamster|🐰 rabbit bunny|🦊 fox|🐻 bear|🐼 panda|🐨 koala|🐯 tiger|🦁 lion|🐮 cow|🐷 pig|🐸 frog|🐵 monkey|🐔 chicken|🐧 penguin|🐦 bird|🦅 eagle|🦉 owl|🐴 horse|🦄 unicorn|🐝 bee|🦋 butterfly|🐢 turtle|🐍 snake|🐙 octopus|🐬 dolphin|🐳 whale|🦈 shark|🌹 rose flower|🌻 sunflower|🌴 palm tree|🌵 cactus|🍀 clover luck' },
     { name: 'Food', icon: '🍕', items: '🍎 apple|🍌 banana|🍉 watermelon|🍇 grapes|🍓 strawberry|🍍 pineapple|🥭 mango|🍅 tomato|🥑 avocado|🌽 corn|🍞 bread|🧀 cheese|🍔 burger|🍟 fries chips|🍕 pizza|🌭 hotdog|🌮 taco|🍗 chicken leg|🍖 meat|🍚 rice|🍜 noodles|🍝 spaghetti pasta|🍣 sushi|🍩 donut|🍪 cookie|🎂 cake birthday|🍫 chocolate|🍿 popcorn|☕ coffee|🍵 tea|🍺 beer|🥤 soda drink|🍷 wine' },
     { name: 'Activities & travel', icon: '⚽', items: '⚽ football soccer|🏀 basketball|🏈 american football|🎾 tennis|🏐 volleyball|🎮 game controller|🎧 headphones music|🎤 microphone sing|🎬 movie clapper|🎵 music note|🏆 trophy win|🥇 gold medal first|🚗 car|🚕 taxi|🚌 bus matatu|🏍️ motorbike bike boda|🚲 bicycle|✈️ plane flight|🚀 rocket|🏠 house home|🏫 school|🌍 earth world|🌙 moon night|☀️ sun|⛅ cloud|🌧️ rain|⚡ lightning|❄️ snow' },
@@ -1535,6 +1571,7 @@ function renderEmojiPicker() {
     });
 }
 
+// opts: { x, y, above (element to sit above), onPick, keepOpen }
 function openEmojiPicker(opts) {
     const picker = $('emojiPicker');
     pickerOnPick = opts.onPick;
@@ -1631,10 +1668,10 @@ function lockThisTab() {
 }
 
 function useHere() {
-    if (channel) channel.postMessage({ type: 'claim', id: TAB_ID });
+    if (channel) channel.postMessage({ type: 'claim', id: TAB_ID }); // tell the other tab to lock
     isActiveTab = true;
     $('lockOverlay').classList.add('hidden');
-    loadData();
+    loadData(); // the other tab may have changed things while we were locked
     renderAll();
     flushPending();
 }
@@ -1646,7 +1683,7 @@ function setupTabChannel() {
         const d = e.data || {};
         if (d.id === TAB_ID) return;
         if (d.type === 'hello' && isActiveTab) channel.postMessage({ type: 'present', id: TAB_ID });
-        if (d.type === 'present' && Date.now() - BOOT_TIME < 1500) lockThisTab();
+        if (d.type === 'present' && Date.now() - BOOT_TIME < 1500) lockThisTab(); // newest tab loses
         if (d.type === 'claim' && isActiveTab) lockThisTab();
     };
 
@@ -1673,6 +1710,7 @@ function renderAll() {
     updateNotifBanner();
 }
 
+// Coming back to the tab counts as reading the open chat
 function markViewedIfLooking() {
     const chat = getActiveChat();
     if (chat && chat.unread > 0 && isLookingAtApp()) {
@@ -1683,6 +1721,7 @@ function markViewedIfLooking() {
     }
 }
 
+// Escape closes the top-most thing first (like WhatsApp Web)
 function handleEscape() {
     if (isModalOpen()) { closeModal(); return; }
     if (isPopoverOpen()) { hidePopover(); return; }
@@ -1696,6 +1735,7 @@ function handleEscape() {
 function setupMessageActions() {
     const messages = $('messages');
 
+    // Click on a bubble: chevron = menu, quote = jump, reactions = menu, select mode = toggle
     messages.addEventListener('click', (e) => {
         const bubble = e.target.closest('.message-bubble');
         if (!bubble) return;
@@ -1715,6 +1755,7 @@ function setupMessageActions() {
         }
     });
 
+    // Right-click on a bubble opens the same menu
     messages.addEventListener('contextmenu', (e) => {
         const bubble = e.target.closest('.message-bubble');
         if (!bubble || selectMode) return;
@@ -1724,10 +1765,12 @@ function setupMessageActions() {
 
     messages.addEventListener('scroll', hidePopover);
 
+    // Reply / edit bar: cancel button
     $('composerBar').addEventListener('click', (e) => {
         if (e.target.closest('[data-cancel]')) cancelComposerMode();
     });
 
+    // Pinned bar: click = jump to that message and move to the next pin, ✕ = unpin
     $('pinnedBar').addEventListener('click', (e) => {
         const chat = getActiveChat();
         if (!chat) return;
@@ -1747,12 +1790,14 @@ function setupMessageActions() {
         }
     });
 
+    // Select-mode header buttons
     $('selClose').addEventListener('click', exitSelectMode);
     $('selStar').addEventListener('click', () => toggleStar([...selectedIds]));
     $('selCopy').addEventListener('click', () => copyMessages(orderedSelected(getActiveChat()).map(m => m.id)));
     $('selForward').addEventListener('click', () => openForwardModal(orderedSelected(getActiveChat()).map(m => m.id)));
     $('selDelete').addEventListener('click', () => openDeleteModal(orderedSelected(getActiveChat()).map(m => m.id)));
 
+    // ⋮ menus
     $('sidebarMenuBtn').addEventListener('click', (e) => {
         showPopover({
             anchor: e.currentTarget, alignRight: true,
@@ -1769,6 +1814,7 @@ function setupMessageActions() {
         });
     });
 
+    // Starred panel
     $('starredBack').addEventListener('click', closeStarred);
     $('starredList').addEventListener('click', (e) => {
         const item = e.target.closest('.starred-item');
@@ -1779,16 +1825,19 @@ function setupMessageActions() {
         setTimeout(() => scrollToMessage(msgId), 50);
     });
 
+    // Emoji button + picker search
     $('emojiBtn').addEventListener('click', () => {
         if (isEmojiPickerOpen()) { closeEmojiPicker(); return; }
         openEmojiPicker({ above: $('emojiBtn'), keepOpen: true, onPick: insertAtCaret });
     });
     $('emojiSearch').addEventListener('input', renderEmojiPicker);
 
+    // Click on the dark backdrop closes the modal
     $('modalOverlay').addEventListener('mousedown', (e) => {
         if (e.target === $('modalOverlay')) closeModal();
     });
 
+    // Click anywhere else closes floating menus
     document.addEventListener('mousedown', (e) => {
         if (!e.target.closest('#popover')) hidePopover();
         if (!e.target.closest('#emojiPicker') && !e.target.closest('#emojiBtn') && !e.target.closest('#popover')) closeEmojiPicker();
@@ -1802,16 +1851,19 @@ document.addEventListener('DOMContentLoaded', () => {
     flushPending();
     setupMessageActions();
 
+    // Click on a chat in the sidebar (event delegation)
     $('chatList').addEventListener('click', (e) => {
         const item = e.target.closest('.chat-item');
         if (item) openChat(item.dataset.id);
     });
 
+    // Sidebar search
     $('searchInput').addEventListener('input', (e) => {
         searchQuery = e.target.value;
         renderSidebar();
     });
 
+    // Message box: Enter = send, Shift+Enter = new line
     const input = $('messageInput');
     input.addEventListener('keydown', (e) => {
         if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
@@ -1821,21 +1873,26 @@ document.addEventListener('DOMContentLoaded', () => {
     });
     input.addEventListener('input', autoResizeInput);
 
+    // Scroll-to-bottom button appears/disappears as you scroll
     $('messages').addEventListener('scroll', updateScrollButton);
 
     document.addEventListener('keydown', (e) => {
         if (e.key === 'Escape' && isActiveTab) handleEscape();
     });
 
+    // Sound can only start after the first click/keypress
     document.addEventListener('pointerdown', unlockAudio);
     document.addEventListener('keydown', unlockAudio);
 
+    // Online / offline
     window.addEventListener('offline', onWentOffline);
     window.addEventListener('online', onBackOnline);
 
+    // Returning to the tab = you've seen the open chat
     window.addEventListener('focus', markViewedIfLooking);
     document.addEventListener('visibilitychange', markViewedIfLooking);
 
+    // Keep "last seen", "Yesterday" etc. fresh
     setInterval(() => {
         if (!isActiveTab) return;
         renderSidebar();
