@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>DUBI Web</title>
+    <link rel="icon" id="favicon" href="data:,">
+    <link rel="stylesheet" href="style.css">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+</head>
+<body>
+
+    <div class="app-container">
+
+        <!-- LEFT SIDEBAR (Chat List) -->
+        <div class="sidebar">
+
+            <!-- Sidebar Header -->
+            <header class="sidebar-header">
+                <div class="profile-pic">D</div>
+                <h1>DUBI</h1>
+                <div class="header-icons">
+                    <span>💬</span>
+                    <span id="sidebarMenuBtn" role="button" aria-label="Menu">⋮</span>
+                </div>
+            </header>
+
+            <!-- Offline banner -->
+            <div class="banner offline-banner hidden" id="offlineBanner">
+                <span class="banner-icon">⚠️</span>
+                <div class="banner-text">
+                    <strong>Computer not connected</strong>
+                    <span>Make sure your computer has an active Internet connection.</span>
+                </div>
+            </div>
+
+            <!-- Desktop notification banner -->
+            <div class="banner notif-banner hidden" id="notifBanner">
+                <span class="banner-icon">🔕</span>
+                <div class="banner-text">
+                    <strong>Message notifications are off.</strong>
+                    <span><a href="#" onclick="enableNotifications(); return false;">Turn on desktop notifications</a></span>
+                </div>
+                <button class="banner-close" onclick="dismissNotifBanner()" aria-label="Dismiss">✕</button>
+            </div>
+
+            <!-- Search Bar -->
+            <div class="search-container">
+                <div class="search-box">
+                    <span>🔍</span>
+                    <input type="text" id="searchInput" placeholder="Search or start a new chat" autocomplete="off">
+                </div>
+            </div>
+
+            <!-- TABS -->
+            <div class="filters">
+                <span class="filter active" id="tab-chats" onclick="switchTab('chats')">Chats</span>
+                <span class="filter" id="tab-status" onclick="switchTab('status')">Status</span>
+                <span class="filter" id="tab-calls" onclick="switchTab('calls')">Calls</span>
+            </div>
+
+            <!-- 1. CHAT LIST (rendered by app.js from data) -->
+            <div class="chat-list active-list" id="chatList"></div>
+
+            <!-- 2. STATUS LIST (still static, Phase 8) -->
+            <div class="chat-list" id="statusList">
+                <div class="status-item">
+                    <div class="avatar status-ring"><span>+</span></div>
+                    <div class="chat-info">
+                        <h3>My Status</h3>
+                        <p>Click to add status update</p>
+                    </div>
+                </div>
+                <div class="status-item">
+                    <div class="avatar status-ring active-ring">D</div>
+                    <div class="chat-info">
+                        <h3>Daniel</h3>
+                        <p>Today, 10:30 AM</p>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 3. CALLS LIST (still static, Phase 9) -->
+            <div class="chat-list" id="callsList">
+                <div class="chat-item">
+                    <div class="avatar">D</div>
+                    <div class="chat-info">
+                        <div class="chat-header-row">
+                            <h3>Daniel</h3>
+                            <span class="chat-time">11:45 AM</span>
+                        </div>
+                        <p>↙ Incoming (Red for missed)</p>
+                    </div>
+                    <span class="call-icon">📞</span>
+                </div>
+                <div class="chat-item">
+                    <div class="avatar">F</div>
+                    <div class="chat-info">
+                        <div class="chat-header-row">
+                            <h3>Felix</h3>
+                            <span class="chat-time">Yesterday</span>
+                        </div>
+                        <p>↗ Outgoing</p>
+                    </div>
+                    <span class="call-icon">📞</span>
+                </div>
+            </div>
+
+            <!-- Starred messages panel (slides over the sidebar) -->
+            <div class="side-panel hidden" id="starredPanel">
+                <header class="side-panel-header">
+                    <button class="icon-btn" id="starredBack" aria-label="Back">←</button>
+                    <h2>Starred messages</h2>
+                </header>
+                <div class="side-panel-body" id="starredList"></div>
+            </div>
+
+        </div>
+
+        <!-- RIGHT PANEL -->
+        <div class="chat-window" id="chatScreen">
+
+            <!-- Shown when no chat is selected -->
+            <div class="empty-state" id="emptyState">
+                <div class="empty-icon">💬</div>
+                <h2>DUBI Web</h2>
+                <p>Send and receive messages right from your browser.<br>Select a chat on the left to get started.</p>
+            </div>
+
+            <!-- Shown when a chat is open -->
+            <div class="chat-panel hidden" id="chatPanel">
+
+                <!-- Normal header -->
+                <header class="chat-header" id="chatHeader">
+                    <div class="chat-header-left">
+                        <div class="avatar" id="chatAvatar">D</div>
+                        <div class="chat-header-info">
+                            <h2 id="chatName">Chat</h2>
+                            <span id="chatStatus"></span>
+                        </div>
+                    </div>
+                    <div class="header-icons">
+                        <span>🔍</span>
+                        <span id="chatMenuBtn" role="button" aria-label="Menu">⋮</span>
+                    </div>
+                </header>
+
+                <!-- Header while selecting messages -->
+                <header class="chat-header select-header hidden" id="selectHeader">
+                    <div class="chat-header-left">
+                        <button class="icon-btn" id="selClose" aria-label="Cancel selection">✕</button>
+                        <span id="selCount">0 selected</span>
+                    </div>
+                    <div class="select-actions">
+                        <button class="icon-btn" id="selStar" title="Star" aria-label="Star">⭐</button>
+                        <button class="icon-btn" id="selCopy" title="Copy" aria-label="Copy">📋</button>
+                        <button class="icon-btn" id="selForward" title="Forward" aria-label="Forward">↪️</button>
+                        <button class="icon-btn" id="selDelete" title="Delete" aria-label="Delete">🗑️</button>
+                    </div>
+                </header>
+
+                <!-- Pinned message bar -->
+                <div class="pinned-bar hidden" id="pinnedBar">
+                    <span class="pin-icon">📌</span>
+                    <div class="pinned-text">
+                        <span class="pinned-label" id="pinnedLabel">Pinned message</span>
+                        <span class="pinned-snippet" id="pinnedSnippet"></span>
+                    </div>
+                    <button class="icon-btn small" id="pinnedUnpin" title="Unpin" aria-label="Unpin">✕</button>
+                </div>
+
+                <div class="messages" id="messages">
+                    <!-- Messages are injected here by app.js -->
+                </div>
+
+                <!-- Floating "jump to latest" button -->
+                <button class="scroll-down hidden" id="scrollDown" onclick="scrollToBottom()" aria-label="Scroll to latest message">
+                    <span class="scroll-badge hidden" id="scrollBadge">0</span>
+                    <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
+                </button>
+
+                <div class="composer">
+                    <!-- Reply / edit bar -->
+                    <div class="composer-bar hidden" id="composerBar"></div>
+
+                    <div class="input-area">
+                        <span class="attach-btn">📎</span>
+                        <span class="attach-btn" id="emojiBtn" role="button" aria-label="Emoji">😀</span>
+                        <textarea id="messageInput" rows="1" placeholder="Type a message"></textarea>
+                        <button id="sendBtn" onclick="sendMessage()" class="send-btn">
+                            <svg viewBox="0 0 24 24" width="24" height="24" fill="white"><path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/></svg>
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+        </div>
+
+    </div>
+
+    <!-- Floating UI: message menu, emoji picker, modal, toast -->
+    <div class="popover hidden" id="popover"></div>
+
+    <div class="emoji-picker hidden" id="emojiPicker">
+        <div class="emoji-tabs" id="emojiTabs"></div>
+        <input class="emoji-search" id="emojiSearch" type="text" placeholder="Search emoji" autocomplete="off">
+        <div class="emoji-grid" id="emojiGrid"></div>
+    </div>
+
+    <div class="modal-overlay hidden" id="modalOverlay">
+        <div class="modal" id="modal" role="dialog" aria-modal="true"></div>
+    </div>
+
+    <div class="toast hidden" id="toast"></div>
+
+    <!-- Shown when DUBI is already open in another tab -->
+    <div class="lock-overlay hidden" id="lockOverlay">
+        <div class="lock-card">
+            <div class="empty-icon">🖥️</div>
+            <h2>DUBI is open in another window</h2>
+            <p>Click "Use here" to use DUBI in this window.</p>
+            <button class="primary-btn" onclick="useHere()">Use here</button>
+        </div>
+    </div>
+
+    <script src="app.js"></script>
+</body>
+</html>
