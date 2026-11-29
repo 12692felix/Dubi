@@ -52,6 +52,14 @@
                 </div>
             </div>
 
+            <!-- Chat filters (Chats tab only) -->
+            <div class="chat-filters" id="chatFilters">
+                <button type="button" class="chip active" data-filter="all">All</button>
+                <button type="button" class="chip" data-filter="unread">Unread <span class="chip-count"></span></button>
+                <button type="button" class="chip" data-filter="favourites">Favourites</button>
+                <button type="button" class="chip" data-filter="groups">Groups <span class="chip-count"></span></button>
+            </div>
+
             <!-- TABS -->
             <div class="filters">
                 <span class="filter active" id="tab-chats" onclick="switchTab('chats')">Chats</span>
@@ -140,7 +148,7 @@
                         </div>
                     </div>
                     <div class="header-icons">
-                        <span>🔍</span>
+                        <span id="chatSearchBtn" role="button" aria-label="Search in chat">🔍</span>
                         <span id="chatMenuBtn" role="button" aria-label="Menu">⋮</span>
                     </div>
                 </header>
@@ -183,16 +191,48 @@
                     <!-- Reply / edit bar -->
                     <div class="composer-bar hidden" id="composerBar"></div>
 
-                    <div class="input-area">
-                        <span class="attach-btn">📎</span>
+                    <div class="input-area" id="inputArea">
+                        <span class="attach-btn" id="attachBtn" role="button" aria-label="Attach">📎</span>
                         <span class="attach-btn" id="emojiBtn" role="button" aria-label="Emoji">😀</span>
                         <textarea id="messageInput" rows="1" placeholder="Type a message"></textarea>
-                        <button id="sendBtn" onclick="sendMessage()" class="send-btn">
+                        <button id="sendBtn" onclick="onSendOrMic()" class="send-btn" aria-label="Send">
                             <svg viewBox="0 0 24 24" width="24" height="24" fill="white"><path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/></svg>
                         </button>
                     </div>
+
+                    <!-- Voice note recorder -->
+                    <div class="recorder hidden" id="recorder">
+                        <button class="icon-btn" id="recCancel" title="Cancel" aria-label="Cancel recording">🗑️</button>
+                        <span class="rec-dot"></span>
+                        <span id="recTime">0:00</span>
+                        <canvas id="recWave" width="300" height="36"></canvas>
+                        <button class="send-btn" id="recSend" aria-label="Send voice note">
+                            <svg viewBox="0 0 24 24" width="24" height="24" fill="white"><path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/></svg>
+                        </button>
+                    </div>
+
+                    <!-- Shown instead of the text box when the contact is blocked -->
+                    <div class="blocked-bar hidden" id="blockedBar">
+                        <span id="blockedText"></span>
+                        <button type="button" class="link-btn" id="unblockBtn">Unblock</button>
+                    </div>
                 </div>
             </div>
+
+            <!-- Search inside the open chat -->
+            <aside class="search-drawer hidden" id="searchDrawer">
+                <header class="drawer-header">
+                    <button class="icon-btn" id="drawerClose" aria-label="Close search">✕</button>
+                    <h2>Search messages</h2>
+                </header>
+                <div class="drawer-search">
+                    <input type="text" id="inChatSearchInput" placeholder="Search…" autocomplete="off">
+                    <button class="icon-btn small" id="inChatPrev" aria-label="Previous result">▲</button>
+                    <button class="icon-btn small" id="inChatNext" aria-label="Next result">▼</button>
+                </div>
+                <div class="drawer-count" id="inChatCount"></div>
+                <div class="drawer-results" id="inChatResults"><div class="drawer-hint">Search for messages in this chat.</div></div>
+            </aside>
 
         </div>
 
@@ -200,6 +240,56 @@
 
     <!-- Floating UI: message menu, emoji picker, modal, toast -->
     <div class="popover hidden" id="popover"></div>
+
+    <input type="file" id="fileInputDoc" multiple hidden>
+    <input type="file" id="fileInputMedia" accept="image/*,video/*" multiple hidden>
+
+    <!-- Drop zone shown while dragging files over the chat -->
+    <div class="drop-overlay hidden" id="dropOverlay">Drop files to send</div>
+
+    <!-- Preview before sending files -->
+    <div class="media-preview hidden" id="mediaPreview">
+        <header class="mp-header">
+            <button class="icon-btn" id="mpClose" aria-label="Close">✕</button>
+            <span id="mpTitle">Preview</span>
+            <button class="icon-btn" id="mpRemove" aria-label="Remove this file" title="Remove">🗑️</button>
+        </header>
+        <div class="mp-stage" id="mpStage"></div>
+        <div class="mp-strip" id="mpStrip"></div>
+        <div class="mp-footer">
+            <input type="text" id="mpCaption" placeholder="Add a caption" autocomplete="off">
+            <button class="send-btn" id="mpSend" aria-label="Send">
+                <svg viewBox="0 0 24 24" width="24" height="24" fill="white"><path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/></svg>
+            </button>
+        </div>
+    </div>
+
+    <!-- Full-screen viewer -->
+    <div class="viewer hidden" id="viewer">
+        <header class="viewer-bar">
+            <div class="viewer-who"><strong id="viewerWho"></strong><span id="viewerWhen"></span></div>
+            <div class="viewer-actions">
+                <button class="icon-btn" id="vReply" title="Reply" aria-label="Reply">↩️</button>
+                <button class="icon-btn" id="vStar" title="Star" aria-label="Star">⭐</button>
+                <button class="icon-btn" id="vForward" title="Forward" aria-label="Forward">↪️</button>
+                <button class="icon-btn" id="vDownload" title="Download" aria-label="Download">⬇️</button>
+                <button class="icon-btn" id="vClose" title="Close" aria-label="Close">✕</button>
+            </div>
+        </header>
+        <button class="viewer-nav prev" id="vPrev" aria-label="Previous">‹</button>
+        <div class="viewer-stage" id="viewerStage"></div>
+        <button class="viewer-nav next" id="vNext" aria-label="Next">›</button>
+        <div class="viewer-caption" id="viewerCaption"></div>
+    </div>
+
+    <!-- Camera -->
+    <div class="camera hidden" id="camera">
+        <video id="camVideo" autoplay playsinline muted></video>
+        <div class="camera-actions">
+            <button class="icon-btn" id="camClose" aria-label="Close camera">✕</button>
+            <button class="shutter" id="camShot" aria-label="Take photo"></button>
+        </div>
+    </div>
 
     <div class="emoji-picker hidden" id="emojiPicker">
         <div class="emoji-tabs" id="emojiTabs"></div>
@@ -223,6 +313,7 @@
         </div>
     </div>
 
+    <script src="media.js"></script>
     <script src="app.js"></script>
 </body>
 </html>

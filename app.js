@@ -1,5 +1,5 @@
 // ==========================================
-// DUBI WEB - APP LOGIC (Phase 3: Message actions)
+// DUBI WEB - APP LOGIC (Phase 5: Media)
 // ==========================================
 
 const STORAGE_KEY = 'dubi_data_v2';
@@ -13,6 +13,30 @@ const EDIT_WINDOW_MS = 15 * 60 * 1000;                 // edit within 15 minutes
 const DELETE_EVERYONE_MS = (2 * 24 + 12) * 3600 * 1000; // delete for everyone within 2 days 12 hours
 const MAX_PINS = 3;
 const MAX_FORWARD_CHATS = 5;
+const MAX_PINNED_CHATS = 3;
+const RENDER_PAGE = 100;                 // messages drawn at a time; older ones load as you scroll up
+let DISAPPEAR_TIME_SCALE = 1;            // tests shrink this so "24 hours" takes a second
+
+const MUTE_OPTIONS = [
+    { label: '8 hours', ms: 8 * 3600 * 1000 },
+    { label: '1 week', ms: 7 * 24 * 3600 * 1000 },
+    { label: 'Always', ms: 'always' }
+];
+const DISAPPEAR_OPTIONS = [
+    { label: 'Off', secs: 0 },
+    { label: '24 hours', secs: 86400 },
+    { label: '7 days', secs: 7 * 86400 },
+    { label: '90 days', secs: 90 * 86400 }
+];
+
+// People you can start a chat with from the search box (until the real contacts list in Phase 6)
+const DEFAULT_CONTACTS = [
+    { id: 'amina', name: 'Amina' },
+    { id: 'brian', name: 'Brian' },
+    { id: 'cheryl', name: 'Cheryl' },
+    { id: 'kevin', name: 'Kevin' },
+    { id: 'zawadi', name: 'Zawadi' }
+];
 const QUICK_REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
 const CONTACT_REACTIONS = ['👍', '❤️', '😂', '🔥', '🙏'];
 let REACTION_CHANCE = 0.25; // chance a contact reacts to a message of yours after reading it
@@ -20,9 +44,13 @@ let REACTION_CHANCE = 0.25; // chance a contact reacts to a message of yours aft
 const CHEVRON_SVG = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>';
 
 // ---- saved data ----
-// chat:    { id, name, unread, lastSeen, pins:[{id, until}], messages:[...] }
+// chat:    { id, name, type:'direct'|'group', unread, markedUnread, lastSeen, activityAt,
+//            pinnedAt, archived, mutedUntil (ms | 'always' | null), favourite, blocked,
+//            hidden (no conversation yet / deleted), disappearing (seconds, 0 = off),
+//            pins:[{id, until}] (pinned MESSAGES), messages:[...] }
 // message: { id, text, sender:'me'|'them', timestamp, status, deliveredAt, readAt,
-//            replyTo:{id,sender,text}, forwarded, starred, edited, deleted, reactions:{me,them} }
+//            replyTo:{id,sender,text}, forwarded, starred, edited, deleted, reactions:{me,them},
+//            expiresAt }   (system notices: { id, type:'system', sender:'system', text, timestamp })
 let chats = [];
 let activeChatId = null;
 let searchQuery = '';
@@ -45,6 +73,14 @@ let selectMode = false;
 const selectedIds = new Set();
 const pinCycle = {};              // chatId -> which pinned message the bar is showing
 let toastTimer = null;
+
+let chatFilter = 'all';           // all | unread | favourites | groups
+let listView = 'main';            // main | archived
+let renderLimit = RENDER_PAGE;    // how many of the newest messages are drawn
+let loadingOlder = false;
+let inChatQuery = '';             // in-chat search
+let inChatHits = [];
+let inChatIndex = -1;
 
 const $ = (id) => document.getElementById(id);
 
@@ -97,15 +133,29 @@ function seedData() {
 }
 
 function normalizeChat(c) {
+    c.type = c.type || 'direct';
     c.unread = c.unread || 0;
     c.pins = Array.isArray(c.pins) ? c.pins : [];
     c.messages = Array.isArray(c.messages) ? c.messages : [];
+    c.pinnedAt = c.pinnedAt || null;
+    c.archived = !!c.archived;
+    c.mutedUntil = c.mutedUntil || null;
+    c.markedUnread = !!c.markedUnread;
+    c.favourite = !!c.favourite;
+    c.blocked = !!c.blocked;
+    c.hidden = !!c.hidden;
+    c.disappearing = c.disappearing || 0;
     c.messages.forEach(m => {
+        delete m.upload; // an unfinished upload is treated as sent after a refresh
         if (!Object.prototype.hasOwnProperty.call(STATUS_ORDER, m.status)) m.status = 'read';
     });
     if (!c.lastSeen) {
         const lastIn = [...c.messages].reverse().find(m => m.sender === 'them');
         c.lastSeen = lastIn ? lastIn.timestamp : null;
+    }
+    if (!c.activityAt) {
+        const last = c.messages[c.messages.length - 1];
+        c.activityAt = last ? last.timestamp : 0;
     }
     return c;
 }
@@ -115,11 +165,24 @@ function loadData() {
         const saved = JSON.parse(safeGet(STORAGE_KEY));
         if (Array.isArray(saved) && saved.length) {
             chats = saved.map(normalizeChat);
+            ensureContacts();
             return;
         }
     } catch (e) { /* corrupted storage -> fall through to seed */ }
-    chats = seedData();
+    chats = seedData().map(normalizeChat);
+    ensureContacts();
     saveData();
+}
+
+// Adds the default contacts as empty (hidden) chats so you can find them with search
+function ensureContacts() {
+    DEFAULT_CONTACTS.forEach(c => {
+        if (getChat(c.id)) return;
+        chats.push(normalizeChat({
+            id: c.id, name: c.name, unread: 0, hidden: true, messages: [],
+            lastSeen: Date.now() - Math.round(rand(1, 40)) * 3600 * 1000
+        }));
+    });
 }
 
 function saveData() {
@@ -138,8 +201,9 @@ function findMsg(chat, id) { return chat ? chat.messages.find(m => m.id === id) 
 
 // Text shown in sidebar previews, reply quotes, pinned bar, etc.
 function previewText(msg) {
+    if (msg.type === 'system') return msg.text;
     if (msg.deleted) return msg.sender === 'me' ? '🚫 You deleted this message' : '🚫 This message was deleted';
-    return msg.text;
+    return mediaPreviewText(msg); // media.js: photo / voice note / poll labels, else the text
 }
 
 function senderName(chat, msg) { return msg.sender === 'me' ? 'You' : chat.name; }
@@ -252,6 +316,8 @@ function renderHeaderStatus() {
     if (!chat) return;
     const el = $('chatStatus');
 
+    if (chat.blocked) { el.textContent = ''; el.classList.remove('accent'); return; }
+
     let text = '';
     let accent = false;
     if (typingChats.has(chat.id)) { text = 'typing…'; accent = true; }
@@ -266,7 +332,7 @@ function renderHeaderStatus() {
 // 4. ATTENTION (tab title, favicon, sound, notifications)
 // ------------------------------------------
 function updateAttention() {
-    const unreadChats = chats.filter(c => c.unread > 0).length;
+    const unreadChats = chats.filter(c => !c.hidden && !isMuted(c) && (c.unread > 0 || c.markedUnread)).length;
     document.title = (unreadChats > 0 ? `(${unreadChats}) ` : '') + 'DUBI Web';
     updateFavicon(unreadChats);
 }
@@ -353,7 +419,7 @@ function dismissNotifBanner() {
 function showNotification(chat, msg) {
     if (!('Notification' in window) || Notification.permission !== 'granted') return;
     try {
-        const n = new Notification(chat.name, { body: msg.text, tag: chat.id });
+        const n = new Notification(chat.name, { body: previewText(msg), tag: chat.id });
         n.onclick = () => { window.focus(); openChat(chat.id); n.close(); };
     } catch (e) { /* some browsers block constructing notifications */ }
 }
@@ -361,65 +427,233 @@ function showNotification(chat, msg) {
 // ------------------------------------------
 // 5. SIDEBAR (chat list rendered from data)
 // ------------------------------------------
+function touchChat(chat, ts) {
+    chat.activityAt = Math.max(chat.activityAt || 0, ts || Date.now());
+}
+
+function isMuted(chat) {
+    return chat.mutedUntil === 'always' || (typeof chat.mutedUntil === 'number' && chat.mutedUntil > Date.now());
+}
+
+function isUnreadChat(chat) { return chat.unread > 0 || chat.markedUnread; }
+
+// Pinned chats first, then newest activity first
+function sortChats(list) {
+    return list.sort((a, b) => {
+        if (!!a.pinnedAt !== !!b.pinnedAt) return a.pinnedAt ? -1 : 1;
+        return (b.activityAt || 0) - (a.activityAt || 0);
+    });
+}
+
+function chatPassesFilter(chat) {
+    if (chatFilter === 'unread') return isUnreadChat(chat);
+    if (chatFilter === 'favourites') return chat.favourite;
+    if (chatFilter === 'groups') return chat.type === 'group';
+    return true;
+}
+
+// Wraps every match of q in <mark>. The text is escaped piece by piece, so it is safe in innerHTML.
+function highlightHtml(text, q) {
+    if (!q) return escapeHtml(text);
+    const lower = text.toLowerCase();
+    const ql = q.toLowerCase();
+    let out = '';
+    let i = 0;
+    for (;;) {
+        const j = lower.indexOf(ql, i);
+        if (j === -1) { out += escapeHtml(text.slice(i)); break; }
+        out += escapeHtml(text.slice(i, j)) + '<mark>' + escapeHtml(text.slice(j, j + ql.length)) + '</mark>';
+        i = j + ql.length;
+    }
+    return out;
+}
+
+// A short excerpt around the first match, for search results
+function snippetHtml(text, q) {
+    const idx = text.toLowerCase().indexOf(q.toLowerCase());
+    const cut = idx > 30 ? '…' + text.slice(idx - 25) : text;
+    return highlightHtml(cut, q);
+}
+
+function chatRowHtml(chat) {
+    const last = lastMessage(chat);
+    const typing = typingChats.has(chat.id);
+    const muted = isMuted(chat);
+    const ticks = last && last.sender === 'me' && !last.deleted
+        ? `<span class="ticks ${last.status}">${tickIcon(last.status)}</span>`
+        : '';
+    const preview = typing
+        ? '<p class="chat-preview typing">typing…</p>'
+        : `<p class="chat-preview">${ticks}<span class="preview-text">${last ? escapeHtml(previewText(last)) : ''}</span></p>`;
+
+    let badge = '';
+    if (chat.unread > 0) badge = `<span class="unread-badge${muted ? ' muted' : ''}">${chat.unread}</span>`;
+    else if (chat.markedUnread) badge = `<span class="unread-badge dot${muted ? ' muted' : ''}" title="Marked as unread"></span>`;
+
+    const icons = (muted ? '<span class="row-icon" title="Muted">🔕</span>' : '') +
+                  (chat.pinnedAt ? '<span class="row-icon" title="Pinned">📌</span>' : '');
+
+    return `
+        <div class="chat-item ${chat.id === activeChatId ? 'active' : ''} ${isUnreadChat(chat) ? 'has-unread' : ''}" data-id="${escapeHtml(chat.id)}">
+            <div class="avatar">${escapeHtml(chat.name.charAt(0).toUpperCase())}</div>
+            <div class="chat-info">
+                <div class="chat-header-row">
+                    <h3>${escapeHtml(chat.name)}</h3>
+                    <div class="chat-meta">
+                        <span class="chat-time">${last ? formatSidebarTime(last.timestamp) : ''}</span>
+                    </div>
+                </div>
+                <div class="chat-sub-row">
+                    ${preview}
+                    <span class="row-icons">${icons}</span>
+                    ${badge}
+                    <button class="chat-row-chevron" type="button" aria-label="Chat options">${CHEVRON_SVG}</button>
+                </div>
+            </div>
+        </div>`;
+}
+
+function contactRowHtml(chat) {
+    return `
+        <div class="chat-item" data-id="${escapeHtml(chat.id)}">
+            <div class="avatar">${escapeHtml(chat.name.charAt(0).toUpperCase())}</div>
+            <div class="chat-info">
+                <div class="chat-header-row"><h3>${escapeHtml(chat.name)}</h3></div>
+                <p>Click to start a chat</p>
+            </div>
+        </div>`;
+}
+
+function hitRowHtml(chat, msg, q) {
+    return `
+        <div class="chat-item search-hit" data-chat="${escapeHtml(chat.id)}" data-msg="${escapeHtml(msg.id)}">
+            <div class="avatar">${escapeHtml(chat.name.charAt(0).toUpperCase())}</div>
+            <div class="chat-info">
+                <div class="chat-header-row">
+                    <h3>${escapeHtml(chat.name)}</h3>
+                    <span class="chat-time">${formatSidebarTime(msg.timestamp)}</span>
+                </div>
+                <p>${msg.sender === 'me' ? 'You: ' : ''}${snippetHtml(msg.text, q)}</p>
+            </div>
+        </div>`;
+}
+
+// The All / Unread / Favourites / Groups pills (only on the Chats tab, main list, no search)
+function renderFilterBar() {
+    const bar = $('chatFilters');
+    const show = $('tab-chats').classList.contains('active') && listView === 'main' && !searchQuery.trim();
+    bar.classList.toggle('hidden', !show);
+
+    const listed = chats.filter(c => !c.hidden && !c.archived);
+    const counts = {
+        unread: listed.filter(isUnreadChat).length,
+        groups: listed.filter(c => c.type === 'group').length
+    };
+    bar.querySelectorAll('.chip').forEach(chip => {
+        const f = chip.dataset.filter;
+        chip.classList.toggle('active', f === chatFilter);
+        const badge = chip.querySelector('.chip-count');
+        if (badge) badge.textContent = counts[f] ? counts[f] : '';
+    });
+}
+
+function emptyListHtml(hasAnyChats) {
+    if (chatFilter === 'all') {
+        return `<div class="no-results">${hasAnyChats ? 'No chats' : 'No chats yet'}<br><span class="muted-note">Use the search box to start a new chat.</span></div>`;
+    }
+    const text = {
+        unread: 'No unread chats',
+        favourites: 'No favourites yet',
+        groups: 'No groups yet'
+    }[chatFilter];
+    const note = chatFilter === 'favourites' ? '<span class="muted-note">Add one from a chat\'s menu.</span><br>' : '';
+    return `<div class="no-results">${text}<br>${note}<button class="link-btn" data-action="clear-filter">Show all chats</button></div>`;
+}
+
+function renderSearchResults(list, qRaw) {
+    const q = qRaw.trim();
+    const ql = q.toLowerCase();
+
+    const chatMatches = sortChats(chats.filter(c => !c.hidden && c.name.toLowerCase().includes(ql)));
+    const contactMatches = chats.filter(c => c.hidden && c.name.toLowerCase().includes(ql));
+    const hits = [];
+    chats.forEach(c => {
+        if (c.hidden) return;
+        c.messages.forEach(m => {
+            if (m.type !== 'system' && !m.deleted && m.text.toLowerCase().includes(ql)) hits.push({ chat: c, msg: m });
+        });
+    });
+    hits.sort((a, b) => b.msg.timestamp - a.msg.timestamp);
+
+    let html = '';
+    if (chatMatches.length) html += '<div class="list-section">Chats</div>' + chatMatches.map(chatRowHtml).join('');
+    if (contactMatches.length) html += '<div class="list-section">Contacts</div>' + contactMatches.map(contactRowHtml).join('');
+    if (hits.length) html += '<div class="list-section">Messages</div>' + hits.slice(0, 50).map(h => hitRowHtml(h.chat, h.msg, q)).join('');
+    if (!html) html = `<div class="no-results">No chats, contacts or messages found for "${escapeHtml(q)}"</div>`;
+    list.innerHTML = html;
+}
+
 function renderSidebar() {
     const list = $('chatList');
-    const q = searchQuery.trim().toLowerCase();
+    renderFilterBar();
 
-    const visible = chats
-        .filter(c => c.name.toLowerCase().includes(q))
-        .sort((a, b) => {
-            const la = lastMessage(a), lb = lastMessage(b);
-            return (lb ? lb.timestamp : 0) - (la ? la.timestamp : 0);
-        });
+    const q = searchQuery.trim();
+    if (q) { renderSearchResults(list, q); return; }
 
-    if (!visible.length) {
-        list.innerHTML = `<div class="no-results">${q ? 'No chats found' : 'No chats yet'}</div>`;
+    if (listView === 'archived') {
+        const archived = sortChats(chats.filter(c => !c.hidden && c.archived));
+        list.innerHTML =
+            '<div class="list-back"><button class="icon-btn" data-action="back" aria-label="Back">←</button><span>Archived</span></div>' +
+            (archived.length ? archived.map(chatRowHtml).join('') : '<div class="no-results">No archived chats</div>');
         return;
     }
 
-    list.innerHTML = visible.map(chat => {
-        const last = lastMessage(chat);
-        const typing = typingChats.has(chat.id);
-        const ticks = last && last.sender === 'me' && !last.deleted
-            ? `<span class="ticks ${last.status}">${tickIcon(last.status)}</span>`
-            : '';
-        const preview = typing
-            ? '<p class="chat-preview typing">typing…</p>'
-            : `<p class="chat-preview">${ticks}<span class="preview-text">${last ? escapeHtml(previewText(last)) : ''}</span></p>`;
-        const badge = chat.unread > 0 ? `<span class="unread-badge">${chat.unread}</span>` : '';
+    const base = chats.filter(c => !c.hidden && !c.archived);
+    const visible = sortChats(base.filter(chatPassesFilter));
+    const archivedCount = chats.filter(c => !c.hidden && c.archived).length;
 
-        return `
-            <div class="chat-item ${chat.id === activeChatId ? 'active' : ''} ${chat.unread > 0 ? 'has-unread' : ''}" data-id="${chat.id}">
-                <div class="avatar">${escapeHtml(chat.name.charAt(0).toUpperCase())}</div>
-                <div class="chat-info">
-                    <div class="chat-header-row">
-                        <h3>${escapeHtml(chat.name)}</h3>
-                        <div class="chat-meta">
-                            <span class="chat-time">${last ? formatSidebarTime(last.timestamp) : ''}</span>
-                        </div>
-                    </div>
-                    <div class="chat-sub-row">
-                        ${preview}
-                        ${badge}
-                    </div>
-                </div>
-            </div>`;
-    }).join('');
+    let html = '';
+    if (archivedCount && chatFilter === 'all') {
+        html += `<div class="archived-row" data-action="open-archived"><span class="archived-icon">🗄️</span><span class="archived-label">Archived</span><span class="archived-count">${archivedCount}</span></div>`;
+    }
+    html += visible.length ? visible.map(chatRowHtml).join('') : emptyListHtml(base.length > 0);
+    list.innerHTML = html;
 }
 
 // ------------------------------------------
 // 6. OPEN / CLOSE CHAT
 // ------------------------------------------
+function renderHeaderName(chat) {
+    $('chatName').textContent = chat.name + (chat.disappearing ? ' 🕘' : '');
+}
+
+// Blocked chats replace the text box with an "unblock" bar
+function renderComposerState() {
+    const chat = getActiveChat();
+    const blocked = !!(chat && chat.blocked);
+    $('inputArea').classList.toggle('hidden', blocked);
+    $('blockedBar').classList.toggle('hidden', !blocked);
+    updateSendButton();
+    if (blocked) {
+        composerMode = null;
+        $('composerBar').classList.add('hidden');
+        $('blockedText').textContent = `You blocked ${chat.name}. Unblock to send a message.`;
+    }
+}
+
 function showPanel(chat) {
-    $('chatName').textContent = chat.name;
+    renderHeaderName(chat);
     $('chatAvatar').textContent = chat.name.charAt(0).toUpperCase();
     $('emptyState').classList.add('hidden');
     $('chatPanel').classList.remove('hidden');
     renderHeaderStatus();
+    renderComposerState();
 }
 
 // Clears anything tied to the chat you are leaving
 function resetTransientUI() {
+    closeInChatSearch();
+    mediaReset(); // media.js: stop recording, close preview/viewer/audio
     hidePopover();
     closeEmojiPicker();
     exitSelectMode();
@@ -442,11 +676,19 @@ function openChat(id) {
 
     // Remember where the unread messages begin so we can draw the divider
     divider = null;
+    renderLimit = RENDER_PAGE;
     if (chat.unread > 0) {
-        const first = chat.messages[Math.max(0, chat.messages.length - chat.unread)];
-        if (first) divider = { chatId: id, msgId: first.id };
+        let seen = 0, first = null;
+        for (let i = chat.messages.length - 1; i >= 0 && seen < chat.unread; i--) {
+            if (chat.messages[i].sender === 'them') { seen++; first = chat.messages[i]; }
+        }
+        if (first) {
+            divider = { chatId: id, msgId: first.id };
+            renderLimit = Math.max(RENDER_PAGE, chat.messages.length - chat.messages.indexOf(first) + 5);
+        }
     }
     chat.unread = 0;
+    chat.markedUnread = false;
     saveData();
 
     showPanel(chat);
@@ -515,7 +757,8 @@ function buildBubble(chat, msg, isFirstInGroup) {
                     `<div class="quote-name">${quoteSender === 'me' ? 'You' : escapeHtml(chat.name)}</div>` +
                     `<div class="quote-text">${escapeHtml(quoteText)}</div></div>`;
         }
-        html += `<span class="msg-text">${escapeHtml(msg.text)}</span>`;
+        html += mediaBodyHtml(chat, msg);   // media.js: images, voice note, poll, contact card
+        if (msg.text) html += `<span class="msg-text">${highlightHtml(msg.text, inChatQuery)}</span>`;
     }
 
     html += '<span class="msg-meta">';
@@ -532,6 +775,14 @@ function buildBubble(chat, msg, isFirstInGroup) {
     return el;
 }
 
+// Centered notices such as "You turned on disappearing messages"
+function buildSystemMessage(msg) {
+    const el = document.createElement('div');
+    el.className = 'system-message';
+    el.textContent = msg.text;
+    return el;
+}
+
 // mode: 'open'   -> jump to the unread divider (or bottom)
 //       'bottom' -> always scroll to the bottom (you just sent something)
 //       'keep'   -> stay at the bottom if you were there, otherwise don't move
@@ -544,15 +795,28 @@ function renderMessages(mode = 'keep') {
     const chat = getActiveChat();
     if (!chat) return;
 
-    const notice = document.createElement('div');
-    notice.className = 'encryption-notice';
-    notice.textContent = '🔒 Messages and calls are end-to-end encrypted. No one outside of this chat, not even DUBI, can read or listen to them.';
-    container.appendChild(notice);
+    // Only the newest `renderLimit` messages are drawn; older ones load when you scroll up
+    const startIdx = Math.max(0, chat.messages.length - renderLimit);
+
+    if (startIdx === 0) {
+        const notice = document.createElement('div');
+        notice.className = 'encryption-notice';
+        notice.textContent = '🔒 Messages and calls are end-to-end encrypted. No one outside of this chat, not even DUBI, can read or listen to them.';
+        container.appendChild(notice);
+    } else {
+        const more = document.createElement('button');
+        more.type = 'button';
+        more.className = 'load-older';
+        more.textContent = 'Load older messages';
+        more.addEventListener('click', loadOlder);
+        container.appendChild(more);
+    }
 
     const frag = document.createDocumentFragment();
     let prev = null;
 
-    chat.messages.forEach((msg, index) => {
+    chat.messages.slice(startIdx).forEach((msg, i) => {
+        const index = startIdx + i;
         const newDay = !prev || startOfDay(prev.timestamp) !== startOfDay(msg.timestamp);
 
         if (newDay) {
@@ -560,6 +824,12 @@ function renderMessages(mode = 'keep') {
             sep.className = 'date-separator';
             sep.textContent = formatDayLabel(msg.timestamp);
             frag.appendChild(sep);
+        }
+
+        if (msg.type === 'system') {
+            frag.appendChild(buildSystemMessage(msg));
+            prev = msg;
+            return;
         }
 
         const dividerHere = divider && divider.chatId === chat.id && divider.msgId === msg.id;
@@ -613,6 +883,7 @@ function scrollToBottom() {
 
 // Scroll to a message and flash it (used by reply quotes, pinned bar, starred list)
 function scrollToMessage(id) {
+    ensureRendered(id); // the message may be older than what is currently drawn
     const el = document.querySelector(`#messages [data-msg-id="${id}"]`);
     if (!el) return false;
     el.scrollIntoView({ block: 'center', behavior: 'smooth' });
@@ -628,7 +899,7 @@ function scrollToMessage(id) {
 // ------------------------------------------
 function sendMessage() {
     const chat = getActiveChat();
-    if (!chat || !isActiveTab) return;
+    if (!chat || !isActiveTab || chat.blocked) return;
 
     const input = $('messageInput');
     const text = input.value.trim();
@@ -646,6 +917,8 @@ function sendMessage() {
         timestamp: Date.now(),
         status: 'pending' // clock icon until the "server" accepts it
     };
+    const expires = expiryFor(chat, msg.timestamp);
+    if (expires) msg.expiresAt = expires;
 
     if (composerMode && composerMode.type === 'reply') {
         const orig = findMsg(chat, composerMode.msgId);
@@ -655,6 +928,9 @@ function sendMessage() {
     renderComposerBar();
 
     chat.messages.push(msg);
+    chat.hidden = false;   // a new chat appears in the list on its first message
+    chat.archived = false; // writing to an archived chat brings it back
+    touchChat(chat, msg.timestamp);
     saveData();
 
     input.value = '';
@@ -671,6 +947,8 @@ function sendMessage() {
 // flushPending() picks it up again when the connection comes back.
 function dispatchMessage(chatId, msgId, opts = {}) {
     if (!navigator.onLine) return;
+    const pendingMsg = findMsg(getChat(chatId), msgId);
+    if (pendingMsg && pendingMsg.upload !== undefined) return; // still uploading; media.js dispatches when done
     later(() => setMessageStatus(chatId, msgId, 'sent'), 300);
     later(() => setMessageStatus(chatId, msgId, 'delivered'), 1100);
     later(() => setMessageStatus(chatId, msgId, 'read'), 2500);
@@ -701,6 +979,7 @@ function setMessageStatus(chatId, msgId, status) {
             el.className = `ticks ${status}`;
             el.innerHTML = tickIcon(status);
         }
+        if (status === 'read') markVoiceHeard(msgId); // media.js: outgoing voice note mic turns blue
     }
     renderSidebar();
 }
@@ -736,6 +1015,8 @@ function pickReply(chat) {
 
 function scheduleReply(chatId) {
     if (!isActiveTab || replyPending.has(chatId)) return;
+    const target = getChat(chatId);
+    if (target && target.blocked) return; // blocked contacts stay silent
     if (!navigator.onLine) { chatsNeedingReply.add(chatId); return; }
 
     replyPending.add(chatId);
@@ -754,6 +1035,7 @@ function abortReply(chatId) {
 function typeAndSend(chatId, remaining) {
     const chat = getChat(chatId);
     if (!chat) { replyPending.delete(chatId); return; }
+    if (chat.blocked) { setTyping(chatId, false); replyPending.delete(chatId); return; }
     if (!navigator.onLine) { abortReply(chatId); return; }
 
     const text = pickReply(chat);
@@ -774,7 +1056,7 @@ function typeAndSend(chatId, remaining) {
 
 function receiveMessage(chatId, text) {
     const chat = getChat(chatId);
-    if (!chat) return;
+    if (!chat || chat.blocked) return;
 
     // They can't reply without having read everything we sent
     const now = Date.now();
@@ -787,8 +1069,13 @@ function receiveMessage(chatId, text) {
     });
 
     const msg = { id: newId(), text: text, sender: 'them', timestamp: now, status: 'read' };
+    const expires = expiryFor(chat, now);
+    if (expires) msg.expiresAt = expires;
     chat.messages.push(msg);
     chat.lastSeen = now;
+    chat.hidden = false;
+    touchChat(chat, now);
+    if (chat.archived && !isMuted(chat)) chat.archived = false; // new messages unarchive (unless muted)
 
     const viewing = isViewing(chatId);
     if (!viewing) {
@@ -798,8 +1085,9 @@ function receiveMessage(chatId, text) {
     }
     saveData();
 
-    playSound('in');
-    if (!isLookingAtApp()) showNotification(chat, msg);
+    const muted = isMuted(chat);
+    if (!muted) playSound('in');
+    if (!muted && !isLookingAtApp()) showNotification(chat, msg);
 
     updateAttention();
     renderSidebar();
@@ -905,7 +1193,7 @@ function showPopover(opts) {
 // 11. MESSAGE MENU + ACTIONS
 // ------------------------------------------
 function canEdit(msg) {
-    return msg.sender === 'me' && !msg.deleted && !msg.forwarded && (Date.now() - msg.timestamp) <= EDIT_WINDOW_MS;
+    return msg.sender === 'me' && !msg.deleted && !msg.forwarded && !msg.media && !msg.poll && !msg.contact && (Date.now() - msg.timestamp) <= EDIT_WINDOW_MS;
 }
 
 function messageMenuItems(chat, msg) {
@@ -1088,8 +1376,8 @@ function copyMessages(ids) {
     if (!msgs.length) return;
 
     const text = msgs.length === 1
-        ? msgs[0].text
-        : msgs.map(m => `[${formatTime(m.timestamp)}, ${formatDate(m.timestamp)}] ${senderName(chat, m)}: ${m.text}`).join('\n');
+        ? (msgs[0].text || previewText(msgs[0]))
+        : msgs.map(m => `[${formatTime(m.timestamp)}, ${formatDate(m.timestamp)}] ${senderName(chat, m)}: ${m.text || previewText(m)}`).join('\n');
 
     copyToClipboard(text).then(() => showToast('Copied'));
     exitSelectMode();
@@ -1207,6 +1495,7 @@ function performDelete(ids, everyone) {
         if (everyone) {
             msg.deleted = true;
             msg.text = '';
+            delete msg.media; delete msg.poll; delete msg.contact;
             msg.starred = false;
             msg.forwarded = false;
             msg.edited = false;
@@ -1256,7 +1545,7 @@ function openForwardModal(ids) {
     const renderList = () => {
         const q = search.value.trim().toLowerCase();
         list.innerHTML = '';
-        chats.filter(c => c.name.toLowerCase().includes(q)).forEach(c => {
+        chats.filter(c => !c.blocked && c.name.toLowerCase().includes(q)).forEach(c => {
             const row = document.createElement('label');
             row.className = 'forward-row';
             row.innerHTML =
@@ -1302,7 +1591,7 @@ function doForward(msgs, chatIds) {
     let sentToActive = false;
     chatIds.forEach(chatId => {
         const target = getChat(chatId);
-        if (!target) return;
+        if (!target || target.blocked) return;
         msgs.forEach((m, i) => {
             const copy = {
                 id: newId(),
@@ -1312,7 +1601,15 @@ function doForward(msgs, chatIds) {
                 status: 'pending',
                 forwarded: true
             };
+            if (m.media) copy.media = JSON.parse(JSON.stringify(m.media)); // blobs are shared by id
+            if (m.contact) copy.contact = { ...m.contact };
+            if (m.poll) copy.poll = { ...m.poll, options: m.poll.options.map(o => ({ id: o.id, text: o.text, voters: [] })) };
+            const expires = expiryFor(target, copy.timestamp);
+            if (expires) copy.expiresAt = expires;
             target.messages.push(copy);
+            target.hidden = false;
+            target.archived = false;
+            touchChat(target, copy.timestamp);
             dispatchMessage(target.id, copy.id, { reply: false });
         });
         if (chatId === activeChatId) sentToActive = true;
@@ -1342,7 +1639,7 @@ function openInfoModal(id) {
     body.className = 'info-body';
     body.innerHTML =
         `<div class="info-preview"><div class="message-bubble outgoing tail info-bubble">` +
-        `<span class="msg-text">${escapeHtml(msg.text)}</span></div></div>` +
+        `<span class="msg-text">${escapeHtml(previewText(msg))}</span></div></div>` +
         `<div class="info-row"><span class="info-label"><span class="ticks read">${tickIcon('read')}</span> Read</span><span>${msg.status === 'read' ? fmt(msg.readAt) : '—'}</span></div>` +
         `<div class="info-row"><span class="info-label"><span class="ticks delivered">${tickIcon('delivered')}</span> Delivered</span><span>${STATUS_ORDER[msg.status] >= 2 ? fmt(msg.deliveredAt) : '—'}</span></div>` +
         `<div class="info-row"><span class="info-label">Sent</span><span>${msg.status === 'pending' ? 'Not sent yet' : fmt(msg.timestamp)}</span></div>`;
@@ -1404,6 +1701,451 @@ function updateSelectHeader() {
 }
 
 // ------------------------------------------
+// 12b. CHAT ACTIONS (archive, mute, pin, block, clear, delete, export)
+// ------------------------------------------
+function afterChatChange(chat) {
+    saveData();
+    renderSidebar();
+    updateAttention();
+    if (chat.id === activeChatId) {
+        renderHeaderName(chat);
+        renderHeaderStatus();
+        renderComposerState();
+    }
+}
+
+function toggleArchive(id) {
+    const chat = getChat(id);
+    if (!chat) return;
+    chat.archived = !chat.archived;
+    if (chat.archived) chat.pinnedAt = null; // archived chats can't stay pinned
+    afterChatChange(chat);
+    showToast(chat.archived ? 'Chat archived' : 'Chat unarchived');
+}
+
+function togglePinChat(id) {
+    const chat = getChat(id);
+    if (!chat) return;
+    if (chat.pinnedAt) {
+        chat.pinnedAt = null;
+        showToast('Chat unpinned');
+    } else {
+        if (chats.filter(c => c.pinnedAt && !c.hidden).length >= MAX_PINNED_CHATS) {
+            showToast(`You can only pin up to ${MAX_PINNED_CHATS} chats`);
+            return;
+        }
+        chat.pinnedAt = Date.now();
+        showToast('Chat pinned');
+    }
+    afterChatChange(chat);
+}
+
+function toggleMarkUnread(id) {
+    const chat = getChat(id);
+    if (!chat) return;
+    if (isUnreadChat(chat)) { chat.unread = 0; chat.markedUnread = false; }
+    else chat.markedUnread = true;
+    afterChatChange(chat);
+}
+
+function toggleFavourite(id) {
+    const chat = getChat(id);
+    if (!chat) return;
+    chat.favourite = !chat.favourite;
+    afterChatChange(chat);
+    showToast(chat.favourite ? 'Added to favourites' : 'Removed from favourites');
+}
+
+function openMuteModal(id) {
+    const chat = getChat(id);
+    if (!chat) return;
+    let chosen = 0;
+    const body = document.createElement('div');
+    const note = document.createElement('p');
+    note.className = 'modal-text';
+    note.textContent = "Muted chats won't make a sound or show desktop notifications.";
+    body.appendChild(note);
+    MUTE_OPTIONS.forEach((opt, i) => {
+        const label = document.createElement('label');
+        label.className = 'radio-row';
+        label.innerHTML = `<input type="radio" name="muteDuration" ${i === 0 ? 'checked' : ''}><span>${opt.label}</span>`;
+        label.querySelector('input').addEventListener('change', () => { chosen = i; });
+        body.appendChild(label);
+    });
+    openModal({
+        title: `Mute notifications from ${chat.name}?`,
+        body,
+        buttons: [
+            { label: 'Cancel', kind: 'plain' },
+            { label: 'Mute', kind: 'primary', onClick: () => setMute(id, MUTE_OPTIONS[chosen].ms) }
+        ]
+    });
+}
+
+function setMute(id, ms) {
+    const chat = getChat(id);
+    if (!chat) return;
+    chat.mutedUntil = ms === 'always' ? 'always' : Date.now() + ms;
+    afterChatChange(chat);
+    showToast('Notifications muted');
+}
+
+function unmuteChat(id) {
+    const chat = getChat(id);
+    if (!chat) return;
+    chat.mutedUntil = null;
+    afterChatChange(chat);
+    showToast('Notifications unmuted');
+}
+
+function toggleBlock(id) {
+    const chat = getChat(id);
+    if (!chat) return;
+    if (chat.blocked) {
+        chat.blocked = false;
+        afterChatChange(chat);
+        showToast(`${chat.name} unblocked`);
+        return;
+    }
+    const body = document.createElement('p');
+    body.className = 'modal-text';
+    body.textContent = "Blocked contacts can't message you, and you won't see their status. You can unblock them any time.";
+    openModal({
+        title: `Block ${chat.name}?`,
+        body,
+        buttons: [
+            { label: 'Cancel', kind: 'plain' },
+            { label: 'Block', kind: 'danger', onClick: () => doBlock(id) }
+        ]
+    });
+}
+
+function doBlock(id) {
+    const chat = getChat(id);
+    if (!chat) return;
+    chat.blocked = true;
+    replyPending.delete(id);
+    onlineUntil[id] = 0;
+    setTyping(id, false);
+    afterChatChange(chat);
+    showToast(`${chat.name} blocked`);
+}
+
+function openClearModal(id) {
+    const chat = getChat(id);
+    if (!chat) return;
+    const body = document.createElement('div');
+    body.innerHTML =
+        '<p class="modal-text">All messages in this chat will be removed from this device.</p>' +
+        '<label class="check-row"><input type="checkbox"><span>Also delete starred messages</span></label>';
+    openModal({
+        title: 'Clear this chat?',
+        body,
+        buttons: [
+            { label: 'Cancel', kind: 'plain' },
+            { label: 'Clear chat', kind: 'danger', onClick: () => performClear(id, body.querySelector('input').checked) }
+        ]
+    });
+}
+
+function performClear(id, deleteStarred) {
+    const chat = getChat(id);
+    if (!chat) return;
+    chat.messages = deleteStarred ? [] : chat.messages.filter(m => m.starred && !m.deleted);
+    chat.pins = chat.pins.filter(p => chat.messages.some(m => m.id === p.id));
+    chat.unread = 0;
+    chat.markedUnread = false;
+    if (divider && divider.chatId === id) divider = null;
+    if (id === activeChatId) {
+        composerMode = null;
+        renderComposerBar();
+        renderMessages('bottom');
+    }
+    afterChatChange(chat);
+    showToast('Chat cleared');
+}
+
+function openDeleteChatModal(id) {
+    const chat = getChat(id);
+    if (!chat) return;
+    const body = document.createElement('p');
+    body.className = 'modal-text';
+    body.textContent = 'Messages will be removed from this device and the chat will leave your list. You can start a new chat from the search box.';
+    openModal({
+        title: `Delete chat with ${chat.name}?`,
+        body,
+        buttons: [
+            { label: 'Cancel', kind: 'plain' },
+            { label: 'Delete chat', kind: 'danger', onClick: () => performDeleteChat(id) }
+        ]
+    });
+}
+
+function performDeleteChat(id) {
+    const chat = getChat(id);
+    if (!chat) return;
+    chat.messages = [];
+    chat.pins = [];
+    chat.unread = 0;
+    chat.markedUnread = false;
+    chat.pinnedAt = null;
+    chat.archived = false;
+    chat.mutedUntil = null;
+    chat.hidden = true; // gone from the list, still findable as a contact
+    replyPending.delete(id);
+    setTyping(id, false);
+    if (id === activeChatId) closeChat();
+    afterChatChange(chat);
+    showToast('Chat deleted');
+}
+
+// Downloads the conversation as a .txt file
+function exportChat(id) {
+    const chat = getChat(id);
+    if (!chat) return;
+    const lines = chat.messages.map(m => {
+        const stamp = `${formatDate(m.timestamp)}, ${formatTime(m.timestamp)}`;
+        if (m.type === 'system') return `${stamp} - ${m.text}`;
+        const who = m.sender === 'me' ? 'You' : chat.name;
+        const body = m.deleted ? (m.sender === 'me' ? 'You deleted this message' : 'This message was deleted') : (m.text || previewText(m));
+        return `${stamp} - ${who}: ${body}`;
+    });
+    if (!lines.length) { showToast('Nothing to export'); return; }
+
+    const blob = new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `DUBI chat with ${chat.name.replace(/[\\/:*?"<>|]/g, '')}.txt`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast('Chat exported');
+}
+
+// ---- the menus ----
+function chatRowMenuItems(chat) {
+    const id = chat.id;
+    const items = [];
+    items.push({ label: chat.archived ? 'Unarchive chat' : 'Archive chat', action: () => toggleArchive(id) });
+    items.push(isMuted(chat)
+        ? { label: 'Unmute notifications', action: () => unmuteChat(id) }
+        : { label: 'Mute notifications', action: () => openMuteModal(id) });
+    if (!chat.archived) items.push({ label: chat.pinnedAt ? 'Unpin chat' : 'Pin chat', action: () => togglePinChat(id) });
+    items.push({ label: isUnreadChat(chat) ? 'Mark as read' : 'Mark as unread', action: () => toggleMarkUnread(id) });
+    items.push({ label: chat.favourite ? 'Remove from favourites' : 'Add to favourites', action: () => toggleFavourite(id) });
+    items.push({ label: chat.blocked ? 'Unblock' : 'Block', action: () => toggleBlock(id) });
+    items.push({ label: 'Export chat', action: () => exportChat(id) });
+    items.push({ label: 'Clear chat', action: () => openClearModal(id) });
+    items.push({ label: 'Delete chat', danger: true, action: () => openDeleteChatModal(id) });
+    return items;
+}
+
+function headerMenuItems(chat) {
+    const id = chat.id;
+    return [
+        { label: 'Select messages', action: () => enterSelectMode(null) },
+        isMuted(chat)
+            ? { label: 'Unmute notifications', action: () => unmuteChat(id) }
+            : { label: 'Mute notifications', action: () => openMuteModal(id) },
+        { label: 'Disappearing messages', action: () => openDisappearingModal(id) },
+        { label: chat.favourite ? 'Remove from favourites' : 'Add to favourites', action: () => toggleFavourite(id) },
+        { label: chat.blocked ? 'Unblock' : 'Block', action: () => toggleBlock(id) },
+        { label: 'Export chat', action: () => exportChat(id) },
+        { label: 'Clear chat', action: () => openClearModal(id) },
+        { label: 'Delete chat', danger: true, action: () => openDeleteChatModal(id) },
+        { label: 'Close chat', action: closeChat }
+    ];
+}
+
+function openChatRowMenu(id, anchor, point) {
+    const chat = getChat(id);
+    if (!chat) return;
+    showPopover({ anchor: anchor || null, point: point || null, alignRight: !!anchor, items: chatRowMenuItems(chat) });
+}
+
+// ---- disappearing messages ----
+function expiryFor(chat, ts) {
+    return chat.disappearing ? ts + chat.disappearing * 1000 * DISAPPEAR_TIME_SCALE : undefined;
+}
+
+function openDisappearingModal(id) {
+    const chat = getChat(id);
+    if (!chat) return;
+    let chosen = DISAPPEAR_OPTIONS.findIndex(o => o.secs === chat.disappearing);
+    if (chosen < 0) chosen = 0;
+
+    const body = document.createElement('div');
+    const note = document.createElement('p');
+    note.className = 'modal-text';
+    note.textContent = 'Make messages in this chat disappear. New messages will be removed after the time you choose. Messages already sent are not changed.';
+    body.appendChild(note);
+    DISAPPEAR_OPTIONS.forEach((opt, i) => {
+        const label = document.createElement('label');
+        label.className = 'radio-row';
+        label.innerHTML = `<input type="radio" name="disappear" ${i === chosen ? 'checked' : ''}><span>${opt.label}</span>`;
+        label.querySelector('input').addEventListener('change', () => { chosen = i; });
+        body.appendChild(label);
+    });
+    openModal({
+        title: 'Disappearing messages',
+        body,
+        buttons: [
+            { label: 'Cancel', kind: 'plain' },
+            { label: 'Save', kind: 'primary', onClick: () => setDisappearing(id, DISAPPEAR_OPTIONS[chosen].secs) }
+        ]
+    });
+}
+
+function setDisappearing(id, secs) {
+    const chat = getChat(id);
+    if (!chat || chat.disappearing === secs) return;
+    chat.disappearing = secs;
+    const label = DISAPPEAR_OPTIONS.find(o => o.secs === secs).label;
+    addSystemMessage(chat, secs
+        ? `You turned on disappearing messages. New messages will disappear from this chat after ${label}.`
+        : 'You turned off disappearing messages.');
+    afterChatChange(chat);
+}
+
+function addSystemMessage(chat, text) {
+    const msg = { id: newId(), type: 'system', sender: 'system', text, timestamp: Date.now(), status: 'read' };
+    chat.messages.push(msg);
+    chat.hidden = false;
+    touchChat(chat, msg.timestamp);
+    saveData();
+    if (chat.id === activeChatId) renderMessages('bottom');
+    renderSidebar();
+}
+
+// Removes messages whose timer ran out
+function purgeExpired() {
+    const now = Date.now();
+    let any = false;
+    let activeChanged = false;
+    chats.forEach(chat => {
+        const before = chat.messages.length;
+        if (!before) return;
+        chat.messages = chat.messages.filter(m => {
+            if (!m.expiresAt || m.expiresAt > now) return true;
+            if (m.sender === 'them' && chat.unread > 0) chat.unread -= 1;
+            return false;
+        });
+        if (chat.messages.length !== before) {
+            any = true;
+            if (chat.id === activeChatId) activeChanged = true;
+            chat.pins = chat.pins.filter(p => chat.messages.some(m => m.id === p.id));
+        }
+    });
+    if (!any) return;
+    saveData();
+    renderSidebar();
+    updateAttention();
+    if (activeChanged) renderMessages('keep');
+}
+
+// ---- long chats: draw only the newest messages ----
+function loadOlder() {
+    const chat = getActiveChat();
+    if (!chat || loadingOlder || chat.messages.length <= renderLimit) return;
+    loadingOlder = true;
+    const c = $('messages');
+    const prevHeight = c.scrollHeight;
+    const prevTop = c.scrollTop;
+    renderLimit += RENDER_PAGE;
+    renderMessages('keep');
+    c.scrollTop = prevTop + (c.scrollHeight - prevHeight); // keep what you were reading in place
+    loadingOlder = false;
+}
+
+// Makes sure a (possibly old) message is actually in the DOM before we scroll to it
+function ensureRendered(id) {
+    const chat = getActiveChat();
+    if (!chat) return;
+    const idx = chat.messages.findIndex(m => m.id === id);
+    if (idx < 0) return;
+    const needed = chat.messages.length - idx + 10;
+    if (needed > renderLimit) {
+        renderLimit = needed;
+        renderMessages('keep');
+    }
+}
+
+// ---- search inside the open chat ----
+function openInChatSearch() {
+    if (!getActiveChat()) return;
+    $('searchDrawer').classList.remove('hidden');
+    const input = $('inChatSearchInput');
+    input.focus();
+    input.select();
+    runInChatSearch();
+}
+
+function closeInChatSearch() {
+    const drawer = $('searchDrawer');
+    if (drawer.classList.contains('hidden') && !inChatQuery) return;
+    drawer.classList.add('hidden');
+    $('inChatSearchInput').value = '';
+    inChatQuery = '';
+    inChatHits = [];
+    inChatIndex = -1;
+    if (getActiveChat()) renderMessages('keep');
+}
+
+function runInChatSearch() {
+    const chat = getActiveChat();
+    const q = $('inChatSearchInput').value.trim();
+    const box = $('inChatResults');
+    inChatQuery = q;
+    inChatHits = [];
+    inChatIndex = -1;
+
+    if (!chat || !q) {
+        box.innerHTML = '<div class="drawer-hint">Search for messages in this chat.</div>';
+        $('inChatCount').textContent = '';
+        renderMessages('keep');
+        return;
+    }
+
+    const ql = q.toLowerCase();
+    inChatHits = chat.messages
+        .filter(m => m.type !== 'system' && !m.deleted && m.text.toLowerCase().includes(ql))
+        .reverse(); // newest first
+
+    $('inChatCount').textContent = inChatHits.length ? `${inChatHits.length} result${inChatHits.length === 1 ? '' : 's'}` : '';
+    box.innerHTML = inChatHits.length
+        ? inChatHits.map((m, i) =>
+            `<div class="hit-row" data-index="${i}"><div class="hit-date">${formatSidebarTime(m.timestamp)}</div>` +
+            `<div class="hit-text">${m.sender === 'me' ? 'You: ' : ''}${snippetHtml(m.text, q)}</div></div>`).join('')
+        : `<div class="drawer-hint">No messages found for "${escapeHtml(q)}"</div>`;
+
+    renderMessages('keep'); // draws the yellow highlights
+    if (inChatHits.length) focusHit(0);
+}
+
+function focusHit(i) {
+    if (i < 0 || i >= inChatHits.length) return;
+    inChatIndex = i;
+    $('inChatResults').querySelectorAll('.hit-row').forEach(r => r.classList.toggle('current', Number(r.dataset.index) === i));
+    scrollToMessage(inChatHits[i].id);
+}
+
+function stepHit(dir) {
+    if (!inChatHits.length) return;
+    const next = inChatIndex < 0 ? 0 : (inChatIndex + dir + inChatHits.length) % inChatHits.length;
+    focusHit(next);
+    const row = $('inChatResults').querySelector(`.hit-row[data-index="${next}"]`);
+    if (row) row.scrollIntoView({ block: 'nearest' });
+}
+
+// Click on a message in the sidebar search results
+function openSearchHit(chatId, msgId) {
+    if (activeChatId !== chatId) openChat(chatId);
+    setTimeout(() => scrollToMessage(msgId), 60);
+}
+
+// ------------------------------------------
 // 13. STARRED MESSAGES PANEL
 // ------------------------------------------
 function openStarred() {
@@ -1422,7 +2164,7 @@ function openStarred() {
                     <span class="starred-from">${msg.sender === 'me' ? 'You' : escapeHtml(chat.name)} › ${msg.sender === 'me' ? escapeHtml(chat.name) : 'You'}</span>
                     <span class="starred-date">${formatSidebarTime(msg.timestamp)}</span>
                 </div>
-                <div class="starred-bubble ${msg.sender === 'me' ? 'outgoing' : 'incoming'}">${escapeHtml(msg.text)}</div>
+                <div class="starred-bubble ${msg.sender === 'me' ? 'outgoing' : 'incoming'}">${escapeHtml(previewText(msg))}</div>
             </div>`).join('');
     }
     $('starredPanel').classList.remove('hidden');
@@ -1636,6 +2378,7 @@ function switchTab(tabName) {
         $('tab-' + name).classList.toggle('active', name === tabName);
         $(lists[name]).classList.toggle('active-list', name === tabName);
     });
+    renderFilterBar();
 }
 
 // ------------------------------------------
@@ -1723,12 +2466,15 @@ function markViewedIfLooking() {
 
 // Escape closes the top-most thing first (like WhatsApp Web)
 function handleEscape() {
+    if (mediaEscape()) return;   // media.js: viewer, preview, camera, recorder
     if (isModalOpen()) { closeModal(); return; }
     if (isPopoverOpen()) { hidePopover(); return; }
     if (isEmojiPickerOpen()) { closeEmojiPicker(); return; }
     if (composerMode) { cancelComposerMode(); return; }
     if (selectMode) { exitSelectMode(); return; }
+    if (!$('searchDrawer').classList.contains('hidden')) { closeInChatSearch(); return; }
     if (!$('starredPanel').classList.contains('hidden')) { closeStarred(); return; }
+    if (listView === 'archived') { listView = 'main'; renderSidebar(); return; }
     if (activeChatId) closeChat();
 }
 
@@ -1805,13 +2551,9 @@ function setupMessageActions() {
         });
     });
     $('chatMenuBtn').addEventListener('click', (e) => {
-        showPopover({
-            anchor: e.currentTarget, alignRight: true,
-            items: [
-                { label: 'Select messages', action: () => enterSelectMode(null) },
-                { label: 'Close chat', action: closeChat }
-            ]
-        });
+        const chat = getActiveChat();
+        if (!chat) return;
+        showPopover({ anchor: e.currentTarget, alignRight: true, items: headerMenuItems(chat) });
     });
 
     // Starred panel
@@ -1844,18 +2586,79 @@ function setupMessageActions() {
     });
 }
 
+// Filters, chat-list menus, in-chat search drawer, blocked bar
+function setupChatManagement() {
+    // All / Unread / Favourites / Groups
+    $('chatFilters').addEventListener('click', (e) => {
+        const chip = e.target.closest('.chip');
+        if (!chip) return;
+        chatFilter = chip.dataset.filter;
+        renderSidebar();
+    });
+
+    // Chat list: chevron menu, archived row, search hits, opening chats
+    $('chatList').addEventListener('click', (e) => {
+        const chevron = e.target.closest('.chat-row-chevron');
+        if (chevron) {
+            e.stopPropagation();
+            openChatRowMenu(chevron.closest('.chat-item').dataset.id, chevron);
+            return;
+        }
+        const actionEl = e.target.closest('[data-action]');
+        if (actionEl) {
+            const action = actionEl.dataset.action;
+            if (action === 'open-archived') listView = 'archived';
+            else if (action === 'back') listView = 'main';
+            else if (action === 'clear-filter') chatFilter = 'all';
+            renderSidebar();
+            return;
+        }
+        const hit = e.target.closest('.search-hit');
+        if (hit) { openSearchHit(hit.dataset.chat, hit.dataset.msg); return; }
+        const item = e.target.closest('.chat-item');
+        if (item) openChat(item.dataset.id);
+    });
+
+    // Right-click on a chat opens the same menu
+    $('chatList').addEventListener('contextmenu', (e) => {
+        const item = e.target.closest('.chat-item[data-id]');
+        if (!item) return;
+        const chat = getChat(item.dataset.id);
+        if (!chat || chat.hidden) return;
+        e.preventDefault();
+        openChatRowMenu(chat.id, null, { x: e.clientX, y: e.clientY });
+    });
+
+    // In-chat search drawer
+    $('chatSearchBtn').addEventListener('click', openInChatSearch);
+    $('drawerClose').addEventListener('click', closeInChatSearch);
+    $('inChatSearchInput').addEventListener('input', runInChatSearch);
+    $('inChatSearchInput').addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); stepHit(e.shiftKey ? -1 : 1); }
+    });
+    $('inChatPrev').addEventListener('click', () => stepHit(-1));
+    $('inChatNext').addEventListener('click', () => stepHit(1));
+    $('inChatResults').addEventListener('click', (e) => {
+        const row = e.target.closest('.hit-row');
+        if (row) focusHit(Number(row.dataset.index));
+    });
+
+    // "You blocked ..." bar
+    $('unblockBtn').addEventListener('click', () => { if (activeChatId) toggleBlock(activeChatId); });
+
+    // Scrolling to the top loads older messages
+    $('messages').addEventListener('scroll', () => { if ($('messages').scrollTop < 60) loadOlder(); });
+}
+
 document.addEventListener('DOMContentLoaded', () => {
     loadData();
     setupTabChannel();
     renderAll();
     flushPending();
+    purgeExpired();
     setupMessageActions();
-
-    // Click on a chat in the sidebar (event delegation)
-    $('chatList').addEventListener('click', (e) => {
-        const item = e.target.closest('.chat-item');
-        if (item) openChat(item.dataset.id);
-    });
+    setupChatManagement();
+    setupMedia();
 
     // Sidebar search
     $('searchInput').addEventListener('input', (e) => {
@@ -1871,7 +2674,7 @@ document.addEventListener('DOMContentLoaded', () => {
             sendMessage();
         }
     });
-    input.addEventListener('input', autoResizeInput);
+    input.addEventListener('input', () => { autoResizeInput(); updateSendButton(); });
 
     // Scroll-to-bottom button appears/disappears as you scroll
     $('messages').addEventListener('scroll', updateScrollButton);
@@ -1891,6 +2694,9 @@ document.addEventListener('DOMContentLoaded', () => {
     // Returning to the tab = you've seen the open chat
     window.addEventListener('focus', markViewedIfLooking);
     document.addEventListener('visibilitychange', markViewedIfLooking);
+
+    // Disappearing messages vanish when their timer runs out
+    setInterval(() => { if (isActiveTab) purgeExpired(); }, 1000);
 
     // Keep "last seen", "Yesterday" etc. fresh
     setInterval(() => {
