@@ -1,5 +1,5 @@
 // ==========================================
-// DUBI WEB - APP LOGIC (Phase 5: Media)
+// DUBI WEB - APP LOGIC (Phase 7: Groups)
 // ==========================================
 
 const STORAGE_KEY = 'dubi_data_v2';
@@ -144,6 +144,8 @@ function normalizeChat(c) {
     c.favourite = !!c.favourite;
     c.blocked = !!c.blocked;
     c.hidden = !!c.hidden;
+    if (c.type !== 'group') c.phone = c.phone || fakePhone(c.name);
+    c.about = c.about || DEFAULT_ABOUT;
     c.disappearing = c.disappearing || 0;
     c.messages.forEach(m => {
         delete m.upload; // an unfinished upload is treated as sent after a refresh
@@ -157,6 +159,7 @@ function normalizeChat(c) {
         const last = c.messages[c.messages.length - 1];
         c.activityAt = last ? last.timestamp : 0;
     }
+    if (c.type === 'group') normalizeGroup(c);
     return c;
 }
 
@@ -183,6 +186,7 @@ function ensureContacts() {
             lastSeen: Date.now() - Math.round(rand(1, 40)) * 3600 * 1000
         }));
     });
+    ensureGroups(); // groups.js: one demo group the first time
 }
 
 function saveData() {
@@ -206,7 +210,7 @@ function previewText(msg) {
     return mediaPreviewText(msg); // media.js: photo / voice note / poll labels, else the text
 }
 
-function senderName(chat, msg) { return msg.sender === 'me' ? 'You' : chat.name; }
+function senderName(chat, msg) { return senderLabel(chat, msg); }
 
 // ------------------------------------------
 // 2. FORMAT HELPERS (escape, time, ticks)
@@ -317,12 +321,13 @@ function renderHeaderStatus() {
     const el = $('chatStatus');
 
     if (chat.blocked) { el.textContent = ''; el.classList.remove('accent'); return; }
+    if (isGroup(chat)) { groupHeaderStatus(chat, el); return; }
 
     let text = '';
     let accent = false;
     if (typingChats.has(chat.id)) { text = 'typing…'; accent = true; }
     else if (isOnline(chat.id)) text = 'online';
-    else if (chat.lastSeen) text = 'last seen ' + formatLastSeen(chat.lastSeen);
+    else if (chat.lastSeen && settings.lastSeen === 'everyone') text = 'last seen ' + formatLastSeen(chat.lastSeen);
 
     el.textContent = text;
     el.classList.toggle('accent', accent);
@@ -374,7 +379,7 @@ function unlockAudio() {
 
 // Browsers only allow sound after the user has clicked/typed once
 function playSound(kind) {
-    if (!SOUND_ON || !audioCtx || audioCtx.state !== 'running') return;
+    if (!SOUND_ON || !settings.sounds || !audioCtx || audioCtx.state !== 'running') return;
     const notes = kind === 'in' ? [[880, 0], [1175, 0.09]] : [[660, 0]];
     const now = audioCtx.currentTime;
     notes.forEach(([freq, offset]) => {
@@ -417,9 +422,9 @@ function dismissNotifBanner() {
 }
 
 function showNotification(chat, msg) {
-    if (!('Notification' in window) || Notification.permission !== 'granted') return;
+    if (!settings.notifications || !('Notification' in window) || Notification.permission !== 'granted') return;
     try {
-        const n = new Notification(chat.name, { body: previewText(msg), tag: chat.id });
+        const n = new Notification(chat.name, { body: settings.previews ? (isGroup(chat) && msg.from ? memberName(msg.from) + ': ' : '') + previewText(msg) : 'New message', tag: chat.id });
         n.onclick = () => { window.focus(); openChat(chat.id); n.close(); };
     } catch (e) { /* some browsers block constructing notifications */ }
 }
@@ -483,8 +488,8 @@ function chatRowHtml(chat) {
         ? `<span class="ticks ${last.status}">${tickIcon(last.status)}</span>`
         : '';
     const preview = typing
-        ? '<p class="chat-preview typing">typing…</p>'
-        : `<p class="chat-preview">${ticks}<span class="preview-text">${last ? escapeHtml(previewText(last)) : ''}</span></p>`;
+        ? `<p class="chat-preview typing">${isGroup(chat) ? escapeHtml(groupTypingText(chat)) : 'typing…'}</p>`
+        : `<p class="chat-preview">${ticks}<span class="preview-text">${last ? escapeHtml((isGroup(chat) && last.type !== 'system' && last.sender !== 'me' && last.from && !last.deleted ? memberName(last.from) + ': ' : isGroup(chat) && last.sender === 'me' && !last.deleted ? 'You: ' : '') + previewText(last)) : ''}</span></p>`;
 
     let badge = '';
     if (chat.unread > 0) badge = `<span class="unread-badge${muted ? ' muted' : ''}">${chat.unread}</span>`;
@@ -506,6 +511,7 @@ function chatRowHtml(chat) {
                 <div class="chat-sub-row">
                     ${preview}
                     <span class="row-icons">${icons}</span>
+                    ${chat.mentioned && chat.unread > 0 ? '<span class="at-badge" title="You were mentioned">@</span>' : ''}
                     ${badge}
                     <button class="chat-row-chevron" type="button" aria-label="Chat options">${CHEVRON_SVG}</button>
                 </div>
@@ -625,19 +631,23 @@ function renderSidebar() {
 // ------------------------------------------
 function renderHeaderName(chat) {
     $('chatName').textContent = chat.name + (chat.disappearing ? ' 🕘' : '');
+    $('chatAvatar').textContent = chat.name.charAt(0).toUpperCase();
 }
 
 // Blocked chats replace the text box with an "unblock" bar
 function renderComposerState() {
     const chat = getActiveChat();
     const blocked = !!(chat && chat.blocked);
-    $('inputArea').classList.toggle('hidden', blocked);
-    $('blockedBar').classList.toggle('hidden', !blocked);
+    const groupBlock = chat ? groupSendBlock(chat) : '';
+    const restricted = blocked || !!groupBlock;
+    $('inputArea').classList.toggle('hidden', restricted);
+    $('blockedBar').classList.toggle('hidden', !restricted);
+    $('unblockBtn').classList.toggle('hidden', !blocked);
     updateSendButton();
-    if (blocked) {
+    if (restricted) {
         composerMode = null;
         $('composerBar').classList.add('hidden');
-        $('blockedText').textContent = `You blocked ${chat.name}. Unblock to send a message.`;
+        $('blockedText').textContent = blocked ? `You blocked ${chat.name}. Unblock to send a message.` : groupBlock;
     }
 }
 
@@ -653,6 +663,7 @@ function showPanel(chat) {
 // Clears anything tied to the chat you are leaving
 function resetTransientUI() {
     closeInChatSearch();
+    panelsReset(); // panels.js: close the contact-info drawer
     mediaReset(); // media.js: stop recording, close preview/viewer/audio
     hidePopover();
     closeEmojiPicker();
@@ -689,6 +700,7 @@ function openChat(id) {
     }
     chat.unread = 0;
     chat.markedUnread = false;
+    chat.mentioned = false;
     saveData();
 
     showPanel(chat);
@@ -744,6 +756,10 @@ function buildBubble(chat, msg, isFirstInGroup) {
     let html = '<span class="select-check">✓</span>';
     html += `<button class="bubble-chevron" type="button" aria-label="Message options">${CHEVRON_SVG}</button>`;
 
+    if (isGroup(chat) && !outgoing && isFirstInGroup && msg.type !== 'system') {
+        html += `<div class="sender-name" style="color:${memberColor(msg.from)}">${escapeHtml(senderLabel(chat, msg))}</div>`;
+    }
+
     if (msg.deleted) {
         html += `<span class="msg-text deleted-text">🚫 ${outgoing ? 'You deleted this message' : 'This message was deleted'}</span>`;
     } else {
@@ -754,11 +770,11 @@ function buildBubble(chat, msg, isFirstInGroup) {
             const quoteSender = orig ? orig.sender : msg.replyTo.sender;
             const quoteText = orig ? previewText(orig) : msg.replyTo.text;
             html += `<div class="quote ${quoteSender === 'me' ? 'mine' : 'theirs'}" data-quote-id="${escapeHtml(msg.replyTo.id)}">` +
-                    `<div class="quote-name">${quoteSender === 'me' ? 'You' : escapeHtml(chat.name)}</div>` +
+                    `<div class="quote-name">${escapeHtml(orig ? senderLabel(chat, orig) : senderLabel(chat, msg.replyTo))}</div>` +
                     `<div class="quote-text">${escapeHtml(quoteText)}</div></div>`;
         }
         html += mediaBodyHtml(chat, msg);   // media.js: images, voice note, poll, contact card
-        if (msg.text) html += `<span class="msg-text">${highlightHtml(msg.text, inChatQuery)}</span>`;
+        if (msg.text) html += `<span class="msg-text">${mentionify(chat, highlightHtml(msg.text, inChatQuery))}</span>`;
     }
 
     html += '<span class="msg-meta">';
@@ -843,7 +859,7 @@ function renderMessages(mode = 'keep') {
         }
 
         // Tail only on the first bubble of a group from the same sender
-        const isFirstInGroup = newDay || dividerHere || prev.sender !== msg.sender;
+        const isFirstInGroup = newDay || dividerHere || prev.sender !== msg.sender || (prev.from || '') !== (msg.from || '');
         frag.appendChild(buildBubble(chat, msg, isFirstInGroup));
         prev = msg;
     });
@@ -863,6 +879,7 @@ function renderMessages(mode = 'keep') {
     renderPinnedBar();
     if (selectMode) updateSelectHeader();
     updateScrollButton();
+    refreshInfoDrawer(); // keeps Media / Links / Docs current
 }
 
 function updateScrollButton() {
@@ -899,7 +916,7 @@ function scrollToMessage(id) {
 // ------------------------------------------
 function sendMessage() {
     const chat = getActiveChat();
-    if (!chat || !isActiveTab || chat.blocked) return;
+    if (!chat || !isActiveTab || !canSendTo(chat)) return;
 
     const input = $('messageInput');
     const text = input.value.trim();
@@ -919,10 +936,11 @@ function sendMessage() {
     };
     const expires = expiryFor(chat, msg.timestamp);
     if (expires) msg.expiresAt = expires;
+    if (isGroup(chat)) { const mm = mentionsIn(chat, text); if (mm.length) msg.mentions = mm; }
 
     if (composerMode && composerMode.type === 'reply') {
         const orig = findMsg(chat, composerMode.msgId);
-        if (orig) msg.replyTo = { id: orig.id, sender: orig.sender, text: previewText(orig).slice(0, 200) };
+        if (orig) msg.replyTo = { id: orig.id, sender: orig.sender, from: orig.from, text: previewText(orig).slice(0, 200) };
     }
     composerMode = null;
     renderComposerBar();
@@ -951,7 +969,8 @@ function dispatchMessage(chatId, msgId, opts = {}) {
     if (pendingMsg && pendingMsg.upload !== undefined) return; // still uploading; media.js dispatches when done
     later(() => setMessageStatus(chatId, msgId, 'sent'), 300);
     later(() => setMessageStatus(chatId, msgId, 'delivered'), 1100);
-    later(() => setMessageStatus(chatId, msgId, 'read'), 2500);
+    if (isGroup(getChat(chatId))) groupDispatch(chatId, msgId); // groups.js: read once everyone has read
+    else later(() => setMessageStatus(chatId, msgId, 'read'), 2500);
     if (opts.reply) scheduleReply(chatId);
 }
 
@@ -961,6 +980,7 @@ function setMessageStatus(chatId, msgId, status) {
     if (!chat) return;
     const msg = findMsg(chat, msgId);
     if (!msg || msg.deleted || STATUS_ORDER[status] <= STATUS_ORDER[msg.status]) return;
+    if (status === 'read' && !settings.readReceipts) return; // read receipts turned off
 
     msg.status = status;
     const now = Date.now();
@@ -1016,6 +1036,7 @@ function pickReply(chat) {
 function scheduleReply(chatId) {
     if (!isActiveTab || replyPending.has(chatId)) return;
     const target = getChat(chatId);
+    if (isGroup(target)) { groupScheduleReply(chatId); return; }
     if (target && target.blocked) return; // blocked contacts stay silent
     if (!navigator.onLine) { chatsNeedingReply.add(chatId); return; }
 
@@ -1054,13 +1075,14 @@ function typeAndSend(chatId, remaining) {
     }, typingTime);
 }
 
-function receiveMessage(chatId, text) {
+function receiveMessage(chatId, text, extra = {}) {
     const chat = getChat(chatId);
-    if (!chat || chat.blocked) return;
+    if (!chat || chat.blocked || chat.left) return;
 
     // They can't reply without having read everything we sent
     const now = Date.now();
-    chat.messages.forEach(m => {
+    if (isGroup(chat) && extra.from) groupMemberReplied(chat, extra.from);
+    (isGroup(chat) ? [] : chat.messages).forEach(m => {
         if (m.sender === 'me' && !m.deleted && m.status !== 'pending' && m.status !== 'read') {
             m.status = 'read';
             m.readAt = now;
@@ -1068,7 +1090,7 @@ function receiveMessage(chatId, text) {
         }
     });
 
-    const msg = { id: newId(), text: text, sender: 'them', timestamp: now, status: 'read' };
+    const msg = Object.assign({ id: newId(), text: text, sender: 'them', timestamp: now, status: 'read' }, extra);
     const expires = expiryFor(chat, now);
     if (expires) msg.expiresAt = expires;
     chat.messages.push(msg);
@@ -1080,6 +1102,7 @@ function receiveMessage(chatId, text) {
     const viewing = isViewing(chatId);
     if (!viewing) {
         chat.unread += 1;
+        if (extra.mentions && extra.mentions.includes('me')) chat.mentioned = true;
         // Chat is open but the tab isn't focused: show the divider at the first missed message
         if (activeChatId === chatId && !divider) divider = { chatId, msgId: msg.id };
     }
@@ -1545,7 +1568,7 @@ function openForwardModal(ids) {
     const renderList = () => {
         const q = search.value.trim().toLowerCase();
         list.innerHTML = '';
-        chats.filter(c => !c.blocked && c.name.toLowerCase().includes(q)).forEach(c => {
+        chats.filter(c => canSendTo(c) && c.name.toLowerCase().includes(q)).forEach(c => {
             const row = document.createElement('label');
             row.className = 'forward-row';
             row.innerHTML =
@@ -1591,7 +1614,7 @@ function doForward(msgs, chatIds) {
     let sentToActive = false;
     chatIds.forEach(chatId => {
         const target = getChat(chatId);
-        if (!target || target.blocked) return;
+        if (!target || !canSendTo(target)) return;
         msgs.forEach((m, i) => {
             const copy = {
                 id: newId(),
@@ -1628,6 +1651,7 @@ function openInfoModal(id) {
     const chat = getActiveChat();
     const msg = findMsg(chat, id);
     if (!msg || msg.sender !== 'me') return;
+    if (isGroup(chat)) { openGroupMessageInfo(chat, msg); return; }
 
     const fmt = (ts) => {
         if (!ts) return '—';
@@ -1704,6 +1728,7 @@ function updateSelectHeader() {
 // 12b. CHAT ACTIONS (archive, mute, pin, block, clear, delete, export)
 // ------------------------------------------
 function afterChatChange(chat) {
+    refreshInfoDrawer();
     saveData();
     renderSidebar();
     updateAttention();
@@ -1884,6 +1909,13 @@ function openDeleteChatModal(id) {
 function performDeleteChat(id) {
     const chat = getChat(id);
     if (!chat) return;
+    if (isGroup(chat)) { // groups are removed completely
+        chats.splice(chats.indexOf(chat), 1);
+        if (id === activeChatId) closeChat();
+        saveData(); renderSidebar(); updateAttention();
+        showToast('Group deleted');
+        return;
+    }
     chat.messages = [];
     chat.pins = [];
     chat.unread = 0;
@@ -1906,7 +1938,7 @@ function exportChat(id) {
     const lines = chat.messages.map(m => {
         const stamp = `${formatDate(m.timestamp)}, ${formatTime(m.timestamp)}`;
         if (m.type === 'system') return `${stamp} - ${m.text}`;
-        const who = m.sender === 'me' ? 'You' : chat.name;
+        const who = senderLabel(chat, m);
         const body = m.deleted ? (m.sender === 'me' ? 'You deleted this message' : 'This message was deleted') : (m.text || previewText(m));
         return `${stamp} - ${who}: ${body}`;
     });
@@ -1939,12 +1971,12 @@ function chatRowMenuItems(chat) {
     items.push({ label: 'Export chat', action: () => exportChat(id) });
     items.push({ label: 'Clear chat', action: () => openClearModal(id) });
     items.push({ label: 'Delete chat', danger: true, action: () => openDeleteChatModal(id) });
-    return items;
+    return groupAdjustMenu(chat, items);
 }
 
 function headerMenuItems(chat) {
     const id = chat.id;
-    return [
+    return groupAdjustMenu(chat, [
         { label: 'Select messages', action: () => enterSelectMode(null) },
         isMuted(chat)
             ? { label: 'Unmute notifications', action: () => unmuteChat(id) }
@@ -1956,7 +1988,7 @@ function headerMenuItems(chat) {
         { label: 'Clear chat', action: () => openClearModal(id) },
         { label: 'Delete chat', danger: true, action: () => openDeleteChatModal(id) },
         { label: 'Close chat', action: closeChat }
-    ];
+    ]);
 }
 
 function openChatRowMenu(id, anchor, point) {
@@ -2472,7 +2504,9 @@ function handleEscape() {
     if (isEmojiPickerOpen()) { closeEmojiPicker(); return; }
     if (composerMode) { cancelComposerMode(); return; }
     if (selectMode) { exitSelectMode(); return; }
+    if (isInfoDrawerOpen()) { closeInfoDrawer(); return; }
     if (!$('searchDrawer').classList.contains('hidden')) { closeInChatSearch(); return; }
+    if (!$('sidePanel').classList.contains('hidden')) { sidePanelBack(); return; }
     if (!$('starredPanel').classList.contains('hidden')) { closeStarred(); return; }
     if (listView === 'archived') { listView = 'main'; renderSidebar(); return; }
     if (activeChatId) closeChat();
@@ -2547,7 +2581,13 @@ function setupMessageActions() {
     $('sidebarMenuBtn').addEventListener('click', (e) => {
         showPopover({
             anchor: e.currentTarget, alignRight: true,
-            items: [{ label: 'Starred messages', action: openStarred }]
+            items: [
+                { label: 'New group', action: openNewGroupFlow },
+                { label: 'Join group via link', action: openJoinByLinkModal },
+                { label: 'Starred messages', action: openStarred },
+                { label: 'Settings', action: openSettings },
+                { label: 'Log out', danger: true, action: confirmLogout }
+            ]
         });
     });
     $('chatMenuBtn').addEventListener('click', (e) => {
@@ -2659,6 +2699,8 @@ document.addEventListener('DOMContentLoaded', () => {
     setupMessageActions();
     setupChatManagement();
     setupMedia();
+    setupPanels();
+    setupGroups();
 
     // Sidebar search
     $('searchInput').addEventListener('input', (e) => {
@@ -2669,9 +2711,11 @@ document.addEventListener('DOMContentLoaded', () => {
     // Message box: Enter = send, Shift+Enter = new line
     const input = $('messageInput');
     input.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
-            e.preventDefault();
-            sendMessage();
+        if (e.key === 'Enter' && !e.isComposing) {
+            // Enter sends (default). With "Enter is send" off, only Ctrl/Cmd+Enter sends.
+            const send = settings.enterSends ? !e.shiftKey : (e.ctrlKey || e.metaKey);
+            if (send) { e.preventDefault(); sendMessage(); }
+            else if (!settings.enterSends && !e.shiftKey && !e.ctrlKey && !e.metaKey) { /* plain Enter = newline */ }
         }
     });
     input.addEventListener('input', () => { autoResizeInput(); updateSendButton(); });

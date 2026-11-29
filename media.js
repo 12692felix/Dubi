@@ -316,7 +316,7 @@ function queueOutgoing(chat, fields) {
     if (expires) msg.expiresAt = expires;
     if (composerMode && composerMode.type === 'reply' && !queueOutgoing.replyUsed) {
         const orig = findMsg(chat, composerMode.msgId);
-        if (orig) msg.replyTo = { id: orig.id, sender: orig.sender, text: previewText(orig).slice(0, 200) };
+        if (orig) msg.replyTo = { id: orig.id, sender: orig.sender, from: orig.from, text: previewText(orig).slice(0, 200) };
         queueOutgoing.replyUsed = true;
     }
     chat.messages.push(msg);
@@ -378,7 +378,7 @@ function cancelUpload(msgId) {
 // items: prepared items (with blobs). Photos/videos go out as one album; documents one by one.
 async function sendPrepared(chatId, items, caption) {
     const chat = getChat(chatId);
-    if (!chat || chat.blocked || !isActiveTab) return;
+    if (!chat || !canSendTo(chat) || !isActiveTab) return;
 
     for (const it of items) await putBlob(it.id, it.blob);
     const meta = (it) => {
@@ -411,7 +411,7 @@ const pv = { items: [], index: 0, open: false, busy: false, chatId: null };
 
 function openPreview(files) {
     const chat = getActiveChat();
-    if (!chat || chat.blocked) return;
+    if (!chat || !canSendTo(chat)) return;
     const ok = [];
     files.forEach(f => {
         if (f.size > MAX_FILE_BYTES) showToast(`${f.name} is larger than ${formatBytes(MAX_FILE_BYTES)}`);
@@ -510,7 +510,7 @@ function handleFiles(files) {
 // ---------- attach menu ----------
 function openAttachMenu() {
     const chat = getActiveChat();
-    if (!chat || chat.blocked) return;
+    if (!chat || !canSendTo(chat)) return;
     showPopover({
         anchor: $('attachBtn'),
         items: [
@@ -576,7 +576,7 @@ function onSendOrMic() {
 
 async function startRecording() {
     const chat = getActiveChat();
-    if (!chat || chat.blocked || rec.active) return;
+    if (!chat || !canSendTo(chat) || rec.active) return;
     if (!navigator.mediaDevices || !window.MediaRecorder) { showToast('Voice notes are not supported in this browser'); return; }
     let stream;
     try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
@@ -785,7 +785,7 @@ function openPollModal() {
 
 function sendPoll(chatId, question, options, multi) {
     const chat = getChat(chatId);
-    if (!chat || chat.blocked) return;
+    if (!chat || !canSendTo(chat)) return;
     const msg = queueOutgoing(chat, { poll: { question, options, multi } });
     finishQueue(chat);
     dispatchMessage(chatId, msg.id, { reply: false });
@@ -796,10 +796,11 @@ function sendPoll(chatId, question, options, multi) {
 function contactVotes(chatId, msgId) {
     const chat = getChat(chatId);
     const msg = findMsg(chat, msgId);
-    if (!msg || !msg.poll || chat.blocked) return;
-    if (msg.poll.options.some(o => o.voters.includes('them'))) return;
-    const opt = msg.poll.options[Math.floor(Math.random() * msg.poll.options.length)];
-    opt.voters.push('them');
+    if (!msg || !msg.poll || !canSendTo(chat)) return;
+    if (msg.poll.options.some(o => o.voters.some(v => v !== 'me'))) return;
+    const pick = () => msg.poll.options[Math.floor(Math.random() * msg.poll.options.length)];
+    if (isGroup(chat)) currentMembers(chat).slice(0, 3).forEach(mm => pick().voters.push(mm.id)); // members vote
+    else pick().voters.push('them');
     saveData();
     if (chatId === activeChatId) renderMessages('keep');
 }
@@ -829,7 +830,7 @@ function fakePhone(name) {
 function openContactModal() {
     const chat = getActiveChat();
     if (!chat) return;
-    const names = [...new Set(chats.map(c => c.name))].filter(n => n !== chat.name);
+    const names = [...new Set(chats.filter(c => !isGroup(c)).map(c => c.name))].filter(n => n !== chat.name);
     let chosen = names[0];
     const body = document.createElement('div');
     names.forEach((n, i) => {

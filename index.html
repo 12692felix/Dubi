@@ -17,10 +17,10 @@
 
             <!-- Sidebar Header -->
             <header class="sidebar-header">
-                <div class="profile-pic">D</div>
+                <div class="profile-pic" id="profilePic" role="button" aria-label="Profile">D</div>
                 <h1>DUBI</h1>
                 <div class="header-icons">
-                    <span>💬</span>
+                    <span id="newChatBtn" role="button" aria-label="New chat">💬</span>
                     <span id="sidebarMenuBtn" role="button" aria-label="Menu">⋮</span>
                 </div>
             </header>
@@ -123,6 +123,15 @@
                 <div class="side-panel-body" id="starredList"></div>
             </div>
 
+            <!-- Generic panel: new chat, profile, settings -->
+            <div class="side-panel hidden" id="sidePanel">
+                <header class="side-panel-header">
+                    <button class="icon-btn" id="spBack" aria-label="Back">←</button>
+                    <h2 id="spTitle"></h2>
+                </header>
+                <div class="side-panel-body" id="spBody"></div>
+            </div>
+
         </div>
 
         <!-- RIGHT PANEL -->
@@ -140,7 +149,7 @@
 
                 <!-- Normal header -->
                 <header class="chat-header" id="chatHeader">
-                    <div class="chat-header-left">
+                    <div class="chat-header-left clickable" id="chatHeaderInfo" role="button" aria-label="Contact info">
                         <div class="avatar" id="chatAvatar">D</div>
                         <div class="chat-header-info">
                             <h2 id="chatName">Chat</h2>
@@ -188,6 +197,7 @@
                 </button>
 
                 <div class="composer">
+                    <div class="mention-pop hidden" id="mentionPop"></div>
                     <!-- Reply / edit bar -->
                     <div class="composer-bar hidden" id="composerBar"></div>
 
@@ -218,6 +228,15 @@
                     </div>
                 </div>
             </div>
+
+            <!-- Contact info -->
+            <aside class="search-drawer info-drawer hidden" id="infoDrawer">
+                <header class="drawer-header">
+                    <button class="icon-btn" id="infoClose" aria-label="Close contact info">✕</button>
+                    <h2>Contact info</h2>
+                </header>
+                <div class="drawer-results" id="infoBody"></div>
+            </aside>
 
             <!-- Search inside the open chat -->
             <aside class="search-drawer hidden" id="searchDrawer">
@@ -314,6 +333,8 @@
     </div>
 
     <script src="media.js"></script>
+    <script src="panels.js"></script>
+    <script src="groups.js"></script>
     <script src="app.js"></script>
 </body>
 </html>

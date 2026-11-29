@@ -1,0 +1,554 @@
+// =============================================
+// DUBI WEB - PANELS & SETTINGS (Phase 6)
+// New chat panel, contacts (add/edit), my profile, contact-info drawer,
+// settings (theme, wallpaper, privacy, chats, notifications), log out.
+// Loaded before app.js; uses app.js / media.js globals at call time.
+// =============================================
+
+const SETTINGS_KEY = 'dubi_settings';
+const PROFILE_KEY = 'dubi_profile';
+const DEFAULT_ABOUT = 'Hey there! I am using DUBI.';
+
+const WALLPAPERS = [
+    { id: 'default', label: 'Doodles', color: null },
+    { id: 'sand', label: 'Sand', color: '#efeae2' },
+    { id: 'mint', label: 'Mint', color: '#dcefe6' },
+    { id: 'sky', label: 'Sky', color: '#dbe8f5' },
+    { id: 'blush', label: 'Blush', color: '#f6dede' },
+    { id: 'graphite', label: 'Graphite', color: '#2b3338' }
+];
+const FONT_SIZES = { small: 13, medium: 15, large: 17 };
+
+const settings = Object.assign({
+    theme: 'system',          // light | dark | system
+    wallpaper: 'default',
+    fontSize: 'medium',
+    enterSends: true,         // off: Enter makes a new line, Ctrl+Enter sends
+    lastSeen: 'everyone',     // everyone | nobody (hiding yours also hides everyone else's)
+    readReceipts: true,       // off: no blue ticks for you or for others
+    sounds: true,
+    notifications: true,
+    previews: true            // off: desktop notifications say "New message"
+}, (() => { try { return JSON.parse(localStorage.getItem(SETTINGS_KEY)) || {}; } catch (e) { return {}; } })());
+
+const profile = Object.assign({
+    name: 'DUBI User',
+    about: DEFAULT_ABOUT,
+    phone: '+254 700 000 000',
+    photo: null
+}, (() => { try { return JSON.parse(localStorage.getItem(PROFILE_KEY)) || {}; } catch (e) { return {}; } })());
+
+function saveSettings() { try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch (e) { /* ignore */ } }
+function saveProfile() { try { localStorage.setItem(PROFILE_KEY, JSON.stringify(profile)); } catch (e) { /* ignore */ } }
+
+// ---------- appearance ----------
+const darkQuery = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+
+function applyAppearance() {
+    const dark = settings.theme === 'dark' || (settings.theme === 'system' && darkQuery && darkQuery.matches);
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+    const wp = WALLPAPERS.find(w => w.id === settings.wallpaper) || WALLPAPERS[0];
+    const root = document.documentElement.style;
+    if (wp.color) { root.setProperty('--wallpaper-color', wp.color); root.setProperty('--wallpaper-image', 'none'); }
+    else { root.removeProperty('--wallpaper-color'); root.removeProperty('--wallpaper-image'); }
+    root.setProperty('--msg-font', (FONT_SIZES[settings.fontSize] || 15) + 'px');
+}
+applyAppearance();
+if (darkQuery && darkQuery.addEventListener) darkQuery.addEventListener('change', applyAppearance);
+
+function renderProfilePic() {
+    const el = $('profilePic');
+    if (!el) return;
+    if (profile.photo) { el.style.backgroundImage = `url(${profile.photo})`; el.textContent = ''; }
+    else { el.style.backgroundImage = ''; el.textContent = (profile.name || 'D').charAt(0).toUpperCase(); }
+}
+
+// ---------- side panel stack (new chat, profile, settings pages) ----------
+const spStack = [];
+
+function openSidePanel(title, render) {
+    spStack.push({ title, render });
+    showTopPanel();
+}
+
+function showTopPanel() {
+    const top = spStack[spStack.length - 1];
+    const panel = $('sidePanel');
+    if (!top) { panel.classList.add('hidden'); $('spBody').innerHTML = ''; return; }
+    $('spTitle').textContent = top.title;
+    const body = $('spBody');
+    const scroll = body.scrollTop;
+    body.innerHTML = '';
+    top.render(body);
+    body.scrollTop = scroll;
+    panel.classList.remove('hidden');
+}
+
+function sidePanelBack() {
+    spStack.pop();
+    showTopPanel();
+}
+
+function closeSidePanels() {
+    spStack.length = 0;
+    showTopPanel();
+}
+
+// ---------- tiny UI builders ----------
+function el(tag, cls, html) {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (html !== undefined) e.innerHTML = html;
+    return e;
+}
+
+function rowItem(icon, title, sub, onClick) {
+    const r = el('div', 'sp-row', `<span class="sp-icon">${icon}</span><div class="sp-text"><div class="sp-title">${escapeHtml(title)}</div>${sub ? `<div class="sp-sub">${escapeHtml(sub)}</div>` : ''}</div>`);
+    if (onClick) { r.classList.add('clickable'); r.addEventListener('click', onClick); }
+    return r;
+}
+
+function toggleRow(title, sub, checked, onChange) {
+    const r = el('label', 'sp-row clickable', `<div class="sp-text"><div class="sp-title">${escapeHtml(title)}</div>${sub ? `<div class="sp-sub">${escapeHtml(sub)}</div>` : ''}</div>` +
+        `<span class="toggle"><input type="checkbox" ${checked ? 'checked' : ''}><span class="slider"></span></span>`);
+    r.querySelector('input').addEventListener('change', (e) => onChange(e.target.checked));
+    return r;
+}
+
+// Opens a small radio-button modal and calls onPick with the chosen value
+function choiceModal(title, options, current, onPick) {
+    let chosen = current;
+    const body = el('div');
+    options.forEach(o => {
+        const label = el('label', 'radio-row', `<input type="radio" name="choice" ${o.value === current ? 'checked' : ''}><span>${escapeHtml(o.label)}</span>`);
+        label.querySelector('input').addEventListener('change', () => { chosen = o.value; });
+        body.appendChild(label);
+    });
+    openModal({
+        title, body,
+        buttons: [{ label: 'Cancel', kind: 'plain' }, { label: 'OK', kind: 'primary', onClick: () => onPick(chosen) }]
+    });
+}
+
+// ---------- contacts ----------
+function slug(name) { return name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'contact'; }
+function phoneDigits(p) { return String(p || '').replace(/\D/g, ''); }
+
+function openContactForm(chat) {
+    const editing = !!chat;
+    const body = el('div', 'poll-form',
+        '<label class="field-label">Name</label><input type="text" class="field" id="cfName" maxlength="40" autocomplete="off">' +
+        '<label class="field-label">Phone number</label><input type="tel" class="field" id="cfPhone" maxlength="20" placeholder="+254 7XX XXX XXX" autocomplete="off">' +
+        '<div class="form-error" id="cfError"></div>');
+    const nameI = body.querySelector('#cfName'), phoneI = body.querySelector('#cfPhone'), err = body.querySelector('#cfError');
+    nameI.value = editing ? chat.name : '';
+    phoneI.value = editing ? chat.phone : '';
+
+    let saveBtn = null;
+    const problem = () => {
+        const name = nameI.value.trim(), digits = phoneDigits(phoneI.value);
+        if (!name) return 'Enter a name';
+        if (digits.length < 7 || digits.length > 15) return 'Enter a valid phone number';
+        const dup = chats.find(c => c !== chat && phoneDigits(c.phone) === digits);
+        if (dup) return `That number is already saved as ${dup.name}`;
+        return '';
+    };
+    const validate = () => {
+        const p = problem();
+        err.textContent = (nameI.value || phoneI.value) ? p : '';
+        if (saveBtn) saveBtn.disabled = !!p;
+    };
+    nameI.addEventListener('input', validate);
+    phoneI.addEventListener('input', validate);
+
+    openModal({
+        title: editing ? 'Edit contact' : 'New contact',
+        body,
+        buttons: [
+            { label: 'Cancel', kind: 'plain' },
+            {
+                label: 'Save', kind: 'primary', disabled: true, ref: (b) => { saveBtn = b; },
+                onClick: () => {
+                    const name = nameI.value.trim(), phone = phoneI.value.trim();
+                    if (editing) {
+                        chat.name = name; chat.phone = phone;
+                        saveData();
+                        afterChatChange(chat);
+                        refreshInfoDrawer();
+                        showToast('Contact updated');
+                    } else {
+                        let id = slug(name);
+                        while (getChat(id)) id += '-' + Math.floor(Math.random() * 100);
+                        const c = normalizeChat({ id, name, phone, hidden: true, messages: [], lastSeen: Date.now() - 3 * 3600 * 1000 });
+                        chats.push(c);
+                        saveData();
+                        showToast('Contact saved');
+                        closeSidePanels();
+                        openChat(c.id);
+                    }
+                    renderSidebar();
+                }
+            }
+        ]
+    });
+    nameI.focus();
+    validate();
+}
+
+function openNewChatPanel() {
+    openSidePanel('New chat', (body) => {
+        const search = el('div', 'sp-search', '<input type="text" id="ncSearch" placeholder="Search name or number" autocomplete="off">');
+        body.appendChild(search);
+        const actions = el('div');
+        actions.appendChild(rowItem('👥', 'New group', '', openNewGroupFlow));
+        actions.appendChild(rowItem('➕', 'New contact', '', () => openContactForm(null)));
+        body.appendChild(actions);
+        const list = el('div', 'nc-list');
+        body.appendChild(list);
+
+        const input = search.querySelector('input');
+        const draw = () => {
+            const q = input.value.trim().toLowerCase();
+            const digits = phoneDigits(q);
+            const people = chats
+                .filter(c => !isGroup(c))
+                .filter(c => !q || c.name.toLowerCase().includes(q) || (digits && phoneDigits(c.phone).includes(digits)))
+                .sort((a, b) => a.name.localeCompare(b.name));
+            list.innerHTML = '';
+            if (!people.length) { list.appendChild(el('div', 'no-results', `No contacts found for "${escapeHtml(input.value.trim())}"`)); return; }
+            let letter = '';
+            people.forEach(c => {
+                const l = c.name.charAt(0).toUpperCase();
+                if (l !== letter) { letter = l; list.appendChild(el('div', 'letter-head', escapeHtml(l))); }
+                const row = el('div', 'chat-item', `<div class="avatar">${escapeHtml(l)}</div><div class="chat-info"><div class="chat-header-row"><h3>${escapeHtml(c.name)}</h3></div><p>${escapeHtml(c.about || DEFAULT_ABOUT)}</p></div>`);
+                row.dataset.id = c.id;
+                row.addEventListener('click', () => { closeSidePanels(); openChat(c.id); });
+                list.appendChild(row);
+            });
+        };
+        input.addEventListener('input', draw);
+        draw();
+        input.focus();
+    });
+}
+
+// ---------- my profile ----------
+function cropSquare(file, size) {
+    return new Promise((resolve, reject) => {
+        const url = URL.createObjectURL(file);
+        const img = new Image();
+        img.onload = () => {
+            const s = Math.min(img.naturalWidth, img.naturalHeight);
+            const c = document.createElement('canvas');
+            c.width = c.height = size;
+            c.getContext('2d').drawImage(img, (img.naturalWidth - s) / 2, (img.naturalHeight - s) / 2, s, s, 0, 0, size, size);
+            URL.revokeObjectURL(url);
+            resolve(c.toDataURL('image/jpeg', 0.85));
+        };
+        img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('bad image')); };
+        img.src = url;
+    });
+}
+
+function openProfilePanel() {
+    openSidePanel('Profile', (body) => {
+        const pic = el('div', 'profile-hero');
+        const big = el('div', 'profile-big');
+        if (profile.photo) big.style.backgroundImage = `url(${profile.photo})`; else big.textContent = (profile.name || 'D').charAt(0).toUpperCase();
+        const file = el('input'); file.type = 'file'; file.accept = 'image/*'; file.hidden = true;
+        const change = el('button', 'link-btn', profile.photo ? 'Change photo' : 'Add photo');
+        change.type = 'button';
+        change.addEventListener('click', () => file.click());
+        file.addEventListener('change', async () => {
+            if (!file.files[0]) return;
+            try { profile.photo = await cropSquare(file.files[0], 256); saveProfile(); renderProfilePic(); showTopPanel(); showToast('Profile photo updated'); }
+            catch (e) { showToast("Couldn't use that image"); }
+        });
+        pic.append(big, change, file);
+        if (profile.photo) {
+            const rm = el('button', 'link-btn', 'Remove photo'); rm.type = 'button';
+            rm.addEventListener('click', () => { profile.photo = null; saveProfile(); renderProfilePic(); showTopPanel(); });
+            pic.appendChild(rm);
+        }
+        body.appendChild(pic);
+
+        const field = (label, key, max, note) => {
+            const box = el('div', 'profile-field', `<div class="field-label">${label}</div><input type="text" class="field" maxlength="${max}" autocomplete="off">${note ? `<div class="sp-sub">${note}</div>` : ''}`);
+            const input = box.querySelector('input');
+            input.value = profile[key];
+            const commit = () => {
+                const v = input.value.trim();
+                if (!v) { input.value = profile[key]; return; }
+                if (v !== profile[key]) { profile[key] = v; saveProfile(); renderProfilePic(); showToast('Saved'); }
+            };
+            input.addEventListener('blur', commit);
+            input.addEventListener('keydown', (e) => { if (e.key === 'Enter') input.blur(); });
+            body.appendChild(box);
+        };
+        field('Your name', 'name', 25, 'This is the name your contacts see.');
+        field('About', 'about', 139);
+        body.appendChild(el('div', 'profile-field', `<div class="field-label">Phone</div><div class="sp-title">${escapeHtml(profile.phone)}</div>`));
+    });
+}
+
+// ---------- settings ----------
+function openSettings() {
+    openSidePanel('Settings', (body) => {
+        const me = el('div', 'sp-row clickable profile-card', '<div class="avatar"></div><div class="sp-text"><div class="sp-title"></div><div class="sp-sub"></div></div>');
+        const av = me.querySelector('.avatar');
+        if (profile.photo) av.style.backgroundImage = `url(${profile.photo})`; else av.textContent = profile.name.charAt(0).toUpperCase();
+        me.querySelector('.sp-title').textContent = profile.name;
+        me.querySelector('.sp-sub').textContent = profile.about;
+        me.addEventListener('click', openProfilePanel);
+        body.appendChild(me);
+
+        body.appendChild(rowItem('🔒', 'Privacy', 'Last seen, read receipts, blocked contacts', openPrivacySettings));
+        body.appendChild(rowItem('💬', 'Chats', 'Theme, wallpaper, font size, Enter key', openChatSettings));
+        body.appendChild(rowItem('🔔', 'Notifications', 'Sounds, desktop alerts, previews', openNotificationSettings));
+        body.appendChild(rowItem('⌨️', 'Keyboard shortcuts', '', openShortcuts));
+        body.appendChild(rowItem('❓', 'Help', 'About DUBI', openHelp));
+        const out = rowItem('🚪', 'Log out', 'Removes all chats and media from this browser', confirmLogout);
+        out.classList.add('danger');
+        body.appendChild(out);
+    });
+}
+
+function openPrivacySettings() {
+    openSidePanel('Privacy', (body) => {
+        body.appendChild(rowItem('👁️', 'Last seen', settings.lastSeen === 'everyone' ? 'Everyone' : 'Nobody (you also won\'t see others\' last seen)', () => {
+            choiceModal('Last seen', [{ value: 'everyone', label: 'Everyone' }, { value: 'nobody', label: 'Nobody' }], settings.lastSeen,
+                (v) => { settings.lastSeen = v; saveSettings(); renderHeaderStatus(); showTopPanel(); });
+        }));
+        body.appendChild(toggleRow('Read receipts', 'If turned off, you won\'t send or get read receipts (blue ticks).', settings.readReceipts,
+            (v) => { settings.readReceipts = v; saveSettings(); }));
+        const blocked = chats.filter(c => c.blocked);
+        body.appendChild(rowItem('🚫', 'Blocked contacts', blocked.length ? blocked.length + ' blocked' : 'None', blocked.length ? () => openBlockedList() : null));
+    });
+}
+
+function openBlockedList() {
+    openSidePanel('Blocked contacts', (body) => {
+        const blocked = chats.filter(c => c.blocked);
+        if (!blocked.length) { body.appendChild(el('div', 'no-results', 'No blocked contacts')); return; }
+        blocked.forEach(c => {
+            const row = el('div', 'chat-item', `<div class="avatar">${escapeHtml(c.name.charAt(0).toUpperCase())}</div><div class="chat-info"><div class="chat-header-row"><h3>${escapeHtml(c.name)}</h3></div><p>${escapeHtml(c.phone || '')}</p></div><button class="link-btn" type="button">Unblock</button>`);
+            row.querySelector('button').addEventListener('click', () => { toggleBlock(c.id); showTopPanel(); });
+            body.appendChild(row);
+        });
+    });
+}
+
+function openChatSettings() {
+    openSidePanel('Chats', (body) => {
+        const themeLabel = { light: 'Light', dark: 'Dark', system: 'System default' }[settings.theme];
+        body.appendChild(rowItem('🎨', 'Theme', themeLabel, () => {
+            choiceModal('Theme', [{ value: 'light', label: 'Light' }, { value: 'dark', label: 'Dark' }, { value: 'system', label: 'System default' }], settings.theme,
+                (v) => { settings.theme = v; saveSettings(); applyAppearance(); showTopPanel(); });
+        }));
+
+        const wp = el('div', 'wallpaper-block', '<div class="sp-title">Chat wallpaper</div>');
+        const grid = el('div', 'wallpaper-grid');
+        WALLPAPERS.forEach(w => {
+            const sw = el('button', 'wp-swatch' + (w.id === settings.wallpaper ? ' active' : ''), escapeHtml(w.label));
+            sw.type = 'button';
+            sw.dataset.wallpaper = w.id;
+            sw.style.background = w.color || 'repeating-linear-gradient(45deg,#efeae2,#efeae2 6px,#e6dfd3 6px,#e6dfd3 12px)';
+            if (w.id === 'graphite') sw.style.color = '#fff';
+            sw.addEventListener('click', () => { settings.wallpaper = w.id; saveSettings(); applyAppearance(); showTopPanel(); });
+            grid.appendChild(sw);
+        });
+        wp.appendChild(grid);
+        body.appendChild(wp);
+
+        const sizeLabel = { small: 'Small', medium: 'Medium', large: 'Large' }[settings.fontSize];
+        body.appendChild(rowItem('🔠', 'Font size', sizeLabel, () => {
+            choiceModal('Font size', [{ value: 'small', label: 'Small' }, { value: 'medium', label: 'Medium' }, { value: 'large', label: 'Large' }], settings.fontSize,
+                (v) => { settings.fontSize = v; saveSettings(); applyAppearance(); showTopPanel(); });
+        }));
+        body.appendChild(toggleRow('Enter is send', 'Enter sends your message. Turn off to send with Ctrl+Enter and use Enter for a new line.', settings.enterSends,
+            (v) => { settings.enterSends = v; saveSettings(); }));
+    });
+}
+
+function openNotificationSettings() {
+    openSidePanel('Notifications', (body) => {
+        body.appendChild(toggleRow('Message sounds', 'Play a sound for incoming and sent messages.', settings.sounds,
+            (v) => { settings.sounds = v; saveSettings(); }));
+        body.appendChild(toggleRow('Desktop notifications', 'Show an alert when a message arrives while DUBI is in the background.', settings.notifications,
+            (v) => {
+                settings.notifications = v; saveSettings();
+                if (v && 'Notification' in window && Notification.permission === 'default') enableNotifications();
+                if (v && 'Notification' in window && Notification.permission === 'denied') showToast('Notifications are blocked in your browser settings');
+                updateNotifBanner();
+            }));
+        body.appendChild(toggleRow('Show previews', 'If turned off, notifications only say "New message".', settings.previews,
+            (v) => { settings.previews = v; saveSettings(); }));
+    });
+}
+
+function openShortcuts() {
+    const rows = [
+        [settings.enterSends ? 'Enter' : 'Ctrl + Enter', 'Send message'],
+        [settings.enterSends ? 'Shift + Enter' : 'Enter', 'New line'],
+        ['Esc', 'Close the top-most panel, menu or chat'],
+        ['← / →', 'Previous / next photo in the viewer']
+    ];
+    const body = el('div', 'shortcut-list', rows.map(([k, d]) => `<div class="shortcut"><kbd>${k}</kbd><span>${d}</span></div>`).join(''));
+    openModal({ title: 'Keyboard shortcuts', body, buttons: [{ label: 'Close', kind: 'primary' }] });
+}
+
+function openHelp() {
+    const body = el('div', 'modal-text', 'DUBI Web is a WhatsApp-style messenger built with plain HTML, CSS and JavaScript. Everything is stored only in this browser: your chats, settings and media. The contacts are simulated.');
+    openModal({ title: 'About DUBI', body, buttons: [{ label: 'Close', kind: 'primary' }] });
+}
+
+function confirmLogout() {
+    const body = el('p', 'modal-text', 'This deletes all chats, media, contacts and settings from this browser. It cannot be undone.');
+    openModal({
+        title: 'Log out?', body,
+        buttons: [{ label: 'Cancel', kind: 'plain' }, { label: 'Log out', kind: 'danger', onClick: logOut }]
+    });
+}
+
+async function logOut() {
+    [STORAGE_KEY, SETTINGS_KEY, PROFILE_KEY, NOTIF_DISMISS_KEY, RECENT_EMOJI_KEY, GROUPS_SEEDED_KEY].forEach(k => { try { localStorage.removeItem(k); } catch (e) { /* ignore */ } });
+    try { await new Promise(r => { const q = indexedDB.deleteDatabase(MEDIA_DB); q.onsuccess = q.onerror = q.onblocked = r; }); } catch (e) { /* ignore */ }
+    isActiveTab = false; // stops anything from saving again before the reload
+    location.reload();
+}
+
+// ---------- contact info drawer ----------
+let infoTab = 'media';
+
+function isInfoDrawerOpen() { return !$('infoDrawer').classList.contains('hidden'); }
+
+function openInfoDrawer() {
+    if (!getActiveChat()) return;
+    closeInChatSearch();
+    $('infoDrawer').classList.remove('hidden');
+    infoTab = 'media';
+    refreshInfoDrawer();
+}
+
+function closeInfoDrawer() {
+    $('infoDrawer').classList.add('hidden');
+    $('infoBody').innerHTML = '';
+}
+
+function linksOf(chat) {
+    const out = [];
+    chat.messages.forEach(m => {
+        if (m.deleted || !m.text) return;
+        (m.text.match(/https?:\/\/[^\s<>"']+/g) || []).forEach(u => out.push({ url: u, msg: m }));
+    });
+    return out.reverse();
+}
+
+function refreshInfoDrawer() {
+    if (!isInfoDrawerOpen()) return;
+    const chat = getActiveChat();
+    if (!chat) { closeInfoDrawer(); return; }
+    const body = $('infoBody');
+    const scroll = body.scrollTop;
+    body.innerHTML = '';
+
+    if (isGroup(chat)) groupInfoTop(chat, body);
+    else {
+    const hero = el('div', 'info-hero', `<div class="avatar info-avatar">${escapeHtml(chat.name.charAt(0).toUpperCase())}</div>` +
+        `<h2>${escapeHtml(chat.name)}</h2><div class="sp-sub">${escapeHtml(chat.phone || '')}</div>`);
+    const edit = el('button', 'link-btn', 'Edit contact'); edit.type = 'button';
+    edit.addEventListener('click', () => openContactForm(chat));
+    hero.appendChild(edit);
+    body.appendChild(hero);
+
+    body.appendChild(el('div', 'info-section', `<div class="sp-sub">About</div><div>${escapeHtml(chat.about || DEFAULT_ABOUT)}</div>`));
+    }
+
+    // Media, links and docs
+    const media = [], docs = [];
+    chat.messages.forEach(m => {
+        if (m.deleted || !m.media) return;
+        const visual = m.media.filter(isVisual);
+        visual.forEach((x, i) => media.push({ msgId: m.id, idx: i, x }));
+        m.media.filter(x => x.kind === 'doc').forEach(x => docs.push({ msg: m, x }));
+    });
+    media.reverse(); docs.reverse();
+    const links = linksOf(chat);
+
+    const tabs = el('div', 'info-tabs');
+    [['media', 'Media', media.length], ['links', 'Links', links.length], ['docs', 'Docs', docs.length]].forEach(([id, label, n]) => {
+        const t = el('button', 'info-tab' + (infoTab === id ? ' active' : ''), `${label} <span>${n}</span>`);
+        t.type = 'button'; t.dataset.tab = id;
+        t.addEventListener('click', () => { infoTab = id; refreshInfoDrawer(); });
+        tabs.appendChild(t);
+    });
+    body.appendChild(tabs);
+
+    const pane = el('div', 'info-pane');
+    if (infoTab === 'media') {
+        if (!media.length) pane.appendChild(el('div', 'drawer-hint', 'No media shared yet'));
+        else {
+            const grid = el('div', 'media-grid');
+            media.forEach(({ msgId, idx, x }) => {
+                const c = el('button', 'media-cell', x.thumb ? `<img src="${x.thumb}" alt="">` : '');
+                c.type = 'button';
+                if (x.kind === 'video') c.appendChild(el('span', 'mp-badge', '▶'));
+                c.addEventListener('click', () => openViewer(msgId, idx));
+                grid.appendChild(c);
+            });
+            pane.appendChild(grid);
+        }
+    } else if (infoTab === 'links') {
+        if (!links.length) pane.appendChild(el('div', 'drawer-hint', 'No links shared yet'));
+        links.forEach(({ url, msg }) => {
+            const a = el('a', 'link-row', `<div class="link-url">${escapeHtml(url)}</div><div class="sp-sub">${formatSidebarTime(msg.timestamp)}</div>`);
+            a.href = url; a.target = '_blank'; a.rel = 'noopener noreferrer';
+            pane.appendChild(a);
+        });
+    } else {
+        if (!docs.length) pane.appendChild(el('div', 'drawer-hint', 'No documents shared yet'));
+        docs.forEach(({ msg, x }) => {
+            const ext = fileExt(x.name);
+            const r = el('div', 'sp-row clickable', `<div class="doc-icon" style="background:${docColor(ext)}">${escapeHtml(ext.slice(0, 4))}</div><div class="sp-text"><div class="sp-title">${escapeHtml(x.name)}</div><div class="sp-sub">${formatBytes(x.size)} · ${formatSidebarTime(msg.timestamp)}</div></div>`);
+            r.addEventListener('click', () => downloadMedia(x));
+            pane.appendChild(r);
+        });
+    }
+    body.appendChild(pane);
+
+    // Settings for this chat
+    const starred = chat.messages.filter(m => m.starred && !m.deleted).length;
+    body.appendChild(rowItem('⭐', 'Starred messages', String(starred), openStarred));
+    body.appendChild(toggleRow('Mute notifications', isMuted(chat) ? 'Muted' : '', isMuted(chat), (on) => { if (on) openMuteModal(chat.id); else unmuteChat(chat.id); }));
+    const dis = DISAPPEAR_OPTIONS.find(o => o.secs === chat.disappearing);
+    body.appendChild(rowItem('🕘', 'Disappearing messages', dis ? dis.label : 'Off', () => openDisappearingModal(chat.id)));
+    body.appendChild(rowItem('🔐', 'Encryption', 'Messages and calls are end-to-end encrypted.'));
+    if (isGroup(chat)) groupInfoBottom(chat, body);
+    else {
+    const block = rowItem('🚫', chat.blocked ? `Unblock ${chat.name}` : `Block ${chat.name}`, '', () => toggleBlock(chat.id));
+    block.classList.add('danger');
+    body.appendChild(block);
+    const del = rowItem('🗑️', 'Delete chat', '', () => openDeleteChatModal(chat.id));
+    del.classList.add('danger');
+    body.appendChild(del);
+    }
+    body.scrollTop = scroll;
+}
+
+// ---------- hooks used by app.js ----------
+function panelsReset() { closeInfoDrawer(); }
+
+function panelsEscape() {
+    if (isInfoDrawerOpen()) { closeInfoDrawer(); return true; }
+    if (spStack.length) { sidePanelBack(); return true; }
+    return false;
+}
+
+function setupPanels() {
+    renderProfilePic();
+    $('profilePic').addEventListener('click', openProfilePanel);
+    $('newChatBtn').addEventListener('click', openNewChatPanel);
+    $('spBack').addEventListener('click', sidePanelBack);
+    $('infoClose').addEventListener('click', closeInfoDrawer);
+    $('chatHeaderInfo').addEventListener('click', openInfoDrawer);
+}
