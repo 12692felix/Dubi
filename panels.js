@@ -322,6 +322,7 @@ function openPrivacySettings() {
         body.appendChild(toggleRow('Read receipts', 'If turned off, you won\'t send or get read receipts (blue ticks).', settings.readReceipts,
             (v) => { settings.readReceipts = v; saveSettings(); }));
         const blocked = chats.filter(c => c.blocked);
+        body.appendChild(rowItem('🟢', 'Status', { all: 'My contacts', except: 'My contacts except…', only: 'Only share with…' }[status.privacy.mode], openStatusPrivacy));
         body.appendChild(rowItem('🚫', 'Blocked contacts', blocked.length ? blocked.length + ' blocked' : 'None', blocked.length ? () => openBlockedList() : null));
     });
 }
@@ -411,7 +412,7 @@ function confirmLogout() {
 }
 
 async function logOut() {
-    [STORAGE_KEY, SETTINGS_KEY, PROFILE_KEY, NOTIF_DISMISS_KEY, RECENT_EMOJI_KEY, GROUPS_SEEDED_KEY].forEach(k => { try { localStorage.removeItem(k); } catch (e) { /* ignore */ } });
+    [STORAGE_KEY, SETTINGS_KEY, PROFILE_KEY, NOTIF_DISMISS_KEY, RECENT_EMOJI_KEY, GROUPS_SEEDED_KEY, STATUS_KEY, CALLS_KEY].forEach(k => { try { localStorage.removeItem(k); } catch (e) { /* ignore */ } });
     try { await new Promise(r => { const q = indexedDB.deleteDatabase(MEDIA_DB); q.onsuccess = q.onerror = q.onblocked = r; }); } catch (e) { /* ignore */ }
     isActiveTab = false; // stops anything from saving again before the reload
     location.reload();

@@ -1,5 +1,5 @@
 // ==========================================
-// DUBI WEB - APP LOGIC (Phase 7: Groups)
+// DUBI WEB - APP LOGIC (Phase 9: Calls)
 // ==========================================
 
 const STORAGE_KEY = 'dubi_data_v2';
@@ -632,6 +632,8 @@ function renderSidebar() {
 function renderHeaderName(chat) {
     $('chatName').textContent = chat.name + (chat.disappearing ? ' 🕘' : '');
     $('chatAvatar').textContent = chat.name.charAt(0).toUpperCase();
+    $('chatCallBtn').classList.toggle('hidden', isGroup(chat)); // group calls aren't supported
+    $('chatVideoBtn').classList.toggle('hidden', isGroup(chat));
 }
 
 // Blocked chats replace the text box with an "unblock" bar
@@ -2411,6 +2413,8 @@ function switchTab(tabName) {
         $(lists[name]).classList.toggle('active-list', name === tabName);
     });
     renderFilterBar();
+    if (tabName === 'status') renderStatusList();
+    callsTabChanged(tabName); // calls.js: right pane switches to the call card on the Calls tab
 }
 
 // ------------------------------------------
@@ -2498,6 +2502,7 @@ function markViewedIfLooking() {
 
 // Escape closes the top-most thing first (like WhatsApp Web)
 function handleEscape() {
+    if (statusEscape()) return;  // status.js: viewer / composer
     if (mediaEscape()) return;   // media.js: viewer, preview, camera, recorder
     if (isModalOpen()) { closeModal(); return; }
     if (isPopoverOpen()) { hidePopover(); return; }
@@ -2701,6 +2706,8 @@ document.addEventListener('DOMContentLoaded', () => {
     setupMedia();
     setupPanels();
     setupGroups();
+    setupStatus();
+    setupCalls();
 
     // Sidebar search
     $('searchInput').addEventListener('input', (e) => {

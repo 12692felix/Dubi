@@ -74,6 +74,7 @@ async function purgeUnusedBlobs() {
     if (!db || !isActiveTab) return;
     const used = new Set();
     chats.forEach(c => c.messages.forEach(m => (m.media || []).forEach(x => used.add(x.id))));
+    statusMediaIds().forEach(id => used.add(id)); // status.js
     const req = db.transaction(MEDIA_STORE).objectStore(MEDIA_STORE).getAllKeys();
     req.onsuccess = () => {
         const stale = req.result.filter(k => !used.has(k));

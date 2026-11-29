@@ -70,49 +70,11 @@
             <!-- 1. CHAT LIST (rendered by app.js from data) -->
             <div class="chat-list active-list" id="chatList"></div>
 
-            <!-- 2. STATUS LIST (still static, Phase 8) -->
-            <div class="chat-list" id="statusList">
-                <div class="status-item">
-                    <div class="avatar status-ring"><span>+</span></div>
-                    <div class="chat-info">
-                        <h3>My Status</h3>
-                        <p>Click to add status update</p>
-                    </div>
-                </div>
-                <div class="status-item">
-                    <div class="avatar status-ring active-ring">D</div>
-                    <div class="chat-info">
-                        <h3>Daniel</h3>
-                        <p>Today, 10:30 AM</p>
-                    </div>
-                </div>
-            </div>
+            <!-- 2. STATUS LIST (rendered by status.js) -->
+            <div class="chat-list" id="statusList"></div>
 
-            <!-- 3. CALLS LIST (still static, Phase 9) -->
-            <div class="chat-list" id="callsList">
-                <div class="chat-item">
-                    <div class="avatar">D</div>
-                    <div class="chat-info">
-                        <div class="chat-header-row">
-                            <h3>Daniel</h3>
-                            <span class="chat-time">11:45 AM</span>
-                        </div>
-                        <p>↙ Incoming (Red for missed)</p>
-                    </div>
-                    <span class="call-icon">📞</span>
-                </div>
-                <div class="chat-item">
-                    <div class="avatar">F</div>
-                    <div class="chat-info">
-                        <div class="chat-header-row">
-                            <h3>Felix</h3>
-                            <span class="chat-time">Yesterday</span>
-                        </div>
-                        <p>↗ Outgoing</p>
-                    </div>
-                    <span class="call-icon">📞</span>
-                </div>
-            </div>
+            <!-- 3. CALLS LIST (rendered by calls.js) -->
+            <div class="chat-list" id="callsList"></div>
 
             <!-- Starred messages panel (slides over the sidebar) -->
             <div class="side-panel hidden" id="starredPanel">
@@ -137,6 +99,9 @@
         <!-- RIGHT PANEL -->
         <div class="chat-window" id="chatScreen">
 
+            <!-- Calls tab: idle card or call details -->
+            <div class="call-pane" id="callPane"></div>
+
             <!-- Shown when no chat is selected -->
             <div class="empty-state" id="emptyState">
                 <div class="empty-icon">💬</div>
@@ -157,6 +122,8 @@
                         </div>
                     </div>
                     <div class="header-icons">
+                        <span id="chatVideoBtn" role="button" aria-label="Video call" title="Video call">🎥</span>
+                        <span id="chatCallBtn" role="button" aria-label="Voice call" title="Voice call">📞</span>
                         <span id="chatSearchBtn" role="button" aria-label="Search in chat">🔍</span>
                         <span id="chatMenuBtn" role="button" aria-label="Menu">⋮</span>
                     </div>
@@ -320,6 +287,87 @@
         <div class="modal" id="modal" role="dialog" aria-modal="true"></div>
     </div>
 
+    <input type="file" id="fileInputStatus" accept="image/*,video/*" multiple hidden>
+
+    <!-- Create a status (text or photo/video) -->
+    <div class="status-create hidden" id="statusCreate">
+        <header class="sc-top">
+            <button class="icon-btn" id="scClose" aria-label="Close">✕</button>
+            <span class="sc-tools">
+                <button class="icon-btn" id="scFont" title="Change font" aria-label="Change font">Aa</button>
+                <button class="icon-btn" id="scBg" title="Change background colour" aria-label="Change background">🎨</button>
+            </span>
+        </header>
+        <div class="sc-body">
+            <textarea id="scText" maxlength="700" placeholder="Type a status"></textarea>
+            <div id="scMedia" class="sc-media hidden"></div>
+        </div>
+        <footer class="sc-foot">
+            <div class="sc-caption hidden" id="scCaptionWrap"><input type="text" id="scCaption" placeholder="Add a caption" autocomplete="off"></div>
+            <button class="send-btn" id="scSend" aria-label="Post status" disabled>
+                <svg viewBox="0 0 24 24" width="24" height="24" fill="white"><path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/></svg>
+            </button>
+        </footer>
+    </div>
+
+    <!-- Status viewer -->
+    <div class="status-viewer hidden" id="statusViewer">
+        <div class="sv-bars" id="svBars"></div>
+        <header class="sv-head">
+            <div class="avatar small" id="svAvatar"></div>
+            <div class="sv-who"><strong id="svName"></strong><span id="svTime"></span></div>
+            <span class="sv-actions">
+                <button class="icon-btn" id="svPause" aria-label="Pause">❚❚</button>
+                <button class="icon-btn hidden" id="svMute" aria-label="Mute">🔊</button>
+                <button class="icon-btn hidden" id="svMenuBtn" aria-label="Menu">⋮</button>
+                <button class="icon-btn" id="svClose" aria-label="Close">✕</button>
+            </span>
+        </header>
+        <div class="sv-stage" id="svStage"></div>
+        <div class="sv-caption" id="svCaption"></div>
+        <div class="sv-foot">
+            <div class="sv-reply hidden" id="svReply">
+                <div class="sv-reactions" id="svReactions"></div>
+                <input type="text" id="svReplyInput" placeholder="Reply" autocomplete="off">
+            </div>
+            <div class="sv-mine hidden" id="svMine"><button type="button" id="svViews">👁 0 views</button></div>
+        </div>
+    </div>
+
+    <!-- Incoming call -->
+    <div class="incoming-call hidden" id="incomingCall" role="alertdialog" aria-label="Incoming call">
+        <div class="avatar" id="incAvatar"></div>
+        <div class="inc-text"><strong id="incName"></strong><span id="incKind"></span></div>
+        <button class="call-btn decline" id="incDecline" aria-label="Decline">✕</button>
+        <button class="call-btn accept" id="incAccept" aria-label="Accept">📞</button>
+    </div>
+
+    <!-- Call screen -->
+    <div class="call-screen hidden" id="callScreen">
+        <button class="icon-btn call-min" id="callMinimize" title="Minimize" aria-label="Minimize call">▁</button>
+        <div class="call-remote hidden" id="callRemote"><span>Video from the other side would appear here</span></div>
+        <video class="call-self hidden" id="callSelf" autoplay playsinline muted></video>
+        <div class="call-center">
+            <div class="avatar call-avatar" id="callAvatar"></div>
+            <h2 id="callName"></h2>
+            <div class="call-kind" id="callKind"></div>
+            <div class="call-state" id="callState">Calling…</div>
+            <div class="call-flags"><span id="callMuteIndicator" class="hidden">🔇 You are muted</span><span id="callSharing" class="hidden">🖥️ You are sharing your screen</span></div>
+        </div>
+        <div class="call-controls" id="callControls">
+            <button class="call-btn" id="callCam" aria-label="Camera">🎥</button>
+            <button class="call-btn" id="callShare" aria-label="Share screen" title="Share screen">🖥️</button>
+            <button class="call-btn" id="callSpeaker" aria-label="Speaker" title="Speaker">🔊</button>
+            <button class="call-btn" id="callMute" aria-label="Mute" title="Mute">🎤</button>
+            <button class="call-btn" id="callAdd" aria-label="Add participant" title="Add participant">➕</button>
+            <button class="call-btn decline" id="callEnd" aria-label="End call" title="End call">📞</button>
+        </div>
+    </div>
+    <div class="call-mini hidden" id="callMini" role="button" aria-label="Return to call">
+        <span>📞 <strong id="callMiniName"></strong></span><span id="callMiniTime">0:00</span>
+        <button class="call-btn decline small" id="callMiniEnd" aria-label="End call">✕</button>
+    </div>
+
     <div class="toast hidden" id="toast"></div>
 
     <!-- Shown when DUBI is already open in another tab -->
@@ -335,6 +383,8 @@
     <script src="media.js"></script>
     <script src="panels.js"></script>
     <script src="groups.js"></script>
+    <script src="status.js"></script>
+    <script src="calls.js"></script>
     <script src="app.js"></script>
 </body>
 </html>
