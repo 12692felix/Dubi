@@ -5,8 +5,8 @@
 // Loaded before app.js; uses app.js / media.js globals at call time.
 // =============================================
 
-const SETTINGS_KEY = 'dubi_settings';
-const PROFILE_KEY = 'dubi_profile';
+const SETTINGS_KEY = 'dubi_settings' + NET_SUFFIX;
+const PROFILE_KEY = 'dubi_profile' + NET_SUFFIX;
 const DEFAULT_ABOUT = 'Hey there! I am using DUBI.';
 
 const WALLPAPERS = [
@@ -170,6 +170,11 @@ function openContactForm(chat) {
                 label: 'Save', kind: 'primary', disabled: true, ref: (b) => { saveBtn = b; },
                 onClick: () => {
                     const name = nameI.value.trim(), phone = phoneI.value.trim();
+                    if (!editing && NET.real) {
+                        netAddContact(name, phone).then(c => { renderSidebar(); closeSidePanels(); openChat(c.id); showToast('Contact saved'); })
+                            .catch(e => showToast(e.message));
+                        return;
+                    }
                     if (editing) {
                         chat.name = name; chat.phone = phone;
                         saveData();
@@ -279,7 +284,7 @@ function openProfilePanel() {
             const commit = () => {
                 const v = input.value.trim();
                 if (!v) { input.value = profile[key]; return; }
-                if (v !== profile[key]) { profile[key] = v; saveProfile(); renderProfilePic(); showToast('Saved'); }
+                if (v !== profile[key]) { profile[key] = v; saveProfile(); netPushProfile(); renderProfilePic(); showToast('Saved'); }
             };
             input.addEventListener('blur', commit);
             input.addEventListener('keydown', (e) => { if (e.key === 'Enter') input.blur(); });
@@ -303,11 +308,12 @@ function openSettings() {
         body.appendChild(me);
 
         body.appendChild(rowItem('🔒', 'Privacy', 'Last seen, read receipts, blocked contacts', openPrivacySettings));
+        if (NET.real) body.appendChild(rowItem('🖥️', 'Linked devices', 'See where you\'re logged in, log out other devices', netOpenDevices));
         body.appendChild(rowItem('💬', 'Chats', 'Theme, wallpaper, font size, Enter key', openChatSettings));
         body.appendChild(rowItem('🔔', 'Notifications', 'Sounds, desktop alerts, previews', openNotificationSettings));
         body.appendChild(rowItem('⌨️', 'Keyboard shortcuts', '', openShortcuts));
         body.appendChild(rowItem('❓', 'Help', 'About DUBI', openHelp));
-        const out = rowItem('🚪', 'Log out', 'Removes all chats and media from this browser', confirmLogout);
+        const out = rowItem('🚪', 'Log out', NET.real ? 'Ends this session. Your messages stay on the server' : 'Removes all chats and media from this browser', confirmLogout);
         out.classList.add('danger');
         body.appendChild(out);
     });
@@ -317,10 +323,10 @@ function openPrivacySettings() {
     openSidePanel('Privacy', (body) => {
         body.appendChild(rowItem('👁️', 'Last seen', settings.lastSeen === 'everyone' ? 'Everyone' : 'Nobody (you also won\'t see others\' last seen)', () => {
             choiceModal('Last seen', [{ value: 'everyone', label: 'Everyone' }, { value: 'nobody', label: 'Nobody' }], settings.lastSeen,
-                (v) => { settings.lastSeen = v; saveSettings(); renderHeaderStatus(); showTopPanel(); });
+                (v) => { settings.lastSeen = v; saveSettings(); netPushPrivacy(); renderHeaderStatus(); showTopPanel(); });
         }));
         body.appendChild(toggleRow('Read receipts', 'If turned off, you won\'t send or get read receipts (blue ticks).', settings.readReceipts,
-            (v) => { settings.readReceipts = v; saveSettings(); }));
+            (v) => { settings.readReceipts = v; saveSettings(); netPushPrivacy(); }));
         const blocked = chats.filter(c => c.blocked);
         body.appendChild(rowItem('🟢', 'Status', { all: 'My contacts', except: 'My contacts except…', only: 'Only share with…' }[status.privacy.mode], openStatusPrivacy));
         body.appendChild(rowItem('🚫', 'Blocked contacts', blocked.length ? blocked.length + ' blocked' : 'None', blocked.length ? () => openBlockedList() : null));
@@ -412,8 +418,9 @@ function confirmLogout() {
 }
 
 async function logOut() {
+    await netLogout();
     [STORAGE_KEY, SETTINGS_KEY, PROFILE_KEY, NOTIF_DISMISS_KEY, RECENT_EMOJI_KEY, GROUPS_SEEDED_KEY, STATUS_KEY, CALLS_KEY].forEach(k => { try { localStorage.removeItem(k); } catch (e) { /* ignore */ } });
-    try { await new Promise(r => { const q = indexedDB.deleteDatabase(MEDIA_DB); q.onsuccess = q.onerror = q.onblocked = r; }); } catch (e) { /* ignore */ }
+    if (!NET.real) try { await new Promise(r => { const q = indexedDB.deleteDatabase(MEDIA_DB); q.onsuccess = q.onerror = q.onblocked = r; }); } catch (e) { /* ignore */ }
     isActiveTab = false; // stops anything from saving again before the reload
     location.reload();
 }

@@ -11,7 +11,7 @@
 //   links:[{code, kind, ts}], seenAt, seeded }
 // =============================================
 
-const CALLS_KEY = 'dubi_calls';
+const CALLS_KEY = 'dubi_calls' + NET_SUFFIX;
 let CALL_OUTCOME = null;            // test hook: 'answered' | 'declined' | 'noanswer' (null = random)
 let CALL_SPEED = 1;                 // test hook: 0.1 makes ringing/calling phases 10x shorter
 let INCOMING_CHANCE = 0.12;         // chance of a simulated incoming call, checked every 60 s
@@ -179,6 +179,7 @@ function startCall(contactId, kind) {
     if (c.blocked) { showToast(`You blocked ${c.name}. Unblock to call.`); return; }
     if (call) { showToast("You're already on a call"); return; }
     if (!navigator.onLine) { showToast("You're offline. Check your connection to make a call."); return; }
+    if (c.real) { rtcStartCall(c, kind); return; } // real WebRTC call (rtc.js)
     beginCall({ contact: c.id, kind, dir: 'out', state: 'calling' });
     const speed = CALL_SPEED;
     later(() => { if (call && call.state === 'calling') setCallState('ringing'); }, 1500 * speed);
@@ -235,6 +236,7 @@ function stopSelfView() {
 
 function endCall(outcomeIfUnanswered) {
     if (!call) return;
+    if (call.real) { rtcHangup(); return; }
     const c = call;
     clearInterval(c.timer);
     stopRing();
@@ -262,7 +264,7 @@ function endCall(outcomeIfUnanswered) {
 function updateCallClock() {
     if (!call) return;
     const t = callDuration(call.seconds);
-    if (call.state === 'connected') $('callState').textContent = t;
+    if (call.state === 'connected') $('callState').textContent = call.real && call.reconnecting ? 'Reconnecting…' : call.real && call.connecting ? 'Connecting…' : t;
     $('callMiniTime').textContent = t;
 }
 
@@ -277,32 +279,40 @@ function renderCallScreen() {
     $('callName').textContent = callTitle();
     $('callAvatar').textContent = c.name.charAt(0).toUpperCase();
     $('callKind').textContent = call.kind === 'video' ? 'DUBI video call' : 'DUBI voice call';
-    const text = { calling: 'Calling…', ringing: 'Ringing…', connected: callDuration(call.seconds), incoming: 'Incoming call', ended: 'Call ended' }[call.state];
+    let text = { calling: 'Calling…', ringing: 'Ringing…', connected: callDuration(call.seconds), incoming: 'Incoming call', ended: 'Call ended' }[call.state];
+    if (call.real && call.state === 'connected' && call.reconnecting) text = 'Reconnecting…';
+    else if (call.real && call.state === 'connected' && call.connecting) text = 'Connecting…';
     if (call.state !== 'ended') $('callState').textContent = text;
     $('callMiniName').textContent = callTitle();
     $('callMiniTime').textContent = call.state === 'connected' ? callDuration(call.seconds) : (text || '');
     const connected = call.state === 'connected';
-    $('callScreen').classList.toggle('is-video', call.kind === 'video');
+    $('callScreen').classList.toggle('is-video', call.kind === 'video' || !!call.remoteVideo || call.sharing);
     $('callScreen').classList.toggle('is-connected', connected);
     $('callMute').classList.toggle('on', call.muted);
     $('callCam').classList.toggle('on', call.kind === 'video' && !call.camera);
     $('callCam').classList.toggle('hidden', call.kind !== 'video');
+    $('callCam').classList.toggle('on', call.kind === 'video' && !call.camera);
     $('callSpeaker').classList.toggle('on', !call.speaker);
     $('callShare').classList.toggle('on', call.sharing);
-    $('callAdd').disabled = !connected;
+    $('callAdd').disabled = !connected || !!call.real; // real group calls are a later step
+    $('callDevices').classList.toggle('hidden', !call.real);
+    $('callPeerMuted').classList.toggle('hidden', !(call.real && call.peerMuted));
+    $('callPeerMuted').textContent = '🔇 ' + callContact(call.contact).name + ' is muted';
+    $('callRemote').classList.toggle('real', !!call.real);
     $('callShare').disabled = !connected;
     $('callMute').title = call.muted ? 'Unmute' : 'Mute';
     $('callMuteIndicator').classList.toggle('hidden', !call.muted);
     $('callSharing').classList.toggle('hidden', !call.sharing);
-    $('callRemote').classList.toggle('hidden', !(call.kind === 'video' && connected));
+    $('callRemote').classList.toggle('hidden', call.real ? !call.remoteVideo : !(call.kind === 'video' && connected));
 }
 
 // ---------- in-call controls ----------
-function toggleMute() { if (!call) return; call.muted = !call.muted; renderCallScreen(); }
-function toggleSpeaker() { if (!call) return; call.speaker = !call.speaker; renderCallScreen(); showToast(call.speaker ? 'Speaker on' : 'Speaker off'); }
+function toggleMute() { if (!call) return; if (call.real) { rtcToggleMute(); return; } call.muted = !call.muted; renderCallScreen(); }
+function toggleSpeaker() { if (!call) return; if (call.real) { rtcToggleSpeaker(); return; } call.speaker = !call.speaker; renderCallScreen(); showToast(call.speaker ? 'Speaker on' : 'Speaker off'); }
 
 async function toggleCamera() {
     if (!call || call.kind !== 'video') return;
+    if (call.real) { await rtcToggleCamera(); return; }
     call.camera = !call.camera;
     if (call.camera) { if (call.state === 'connected') await startSelfView(); }
     else stopSelfView();
@@ -311,6 +321,7 @@ async function toggleCamera() {
 
 async function toggleShare() {
     if (!call || call.state !== 'connected') return;
+    if (call.real) { await rtcToggleShare(); return; }
     if (call.sharing) {
         if (call.screen) call.screen.getTracks().forEach(t => t.stop());
         call.screen = null; call.sharing = false; renderCallScreen(); return;
@@ -404,6 +415,7 @@ function closeIncoming() {
 function acceptIncoming() {
     const i = closeIncoming();
     if (!i) return;
+    if (i.real) { rtcAccept(i); return; }
     beginCall({ contact: i.contact, kind: i.kind, dir: 'in', state: 'ringing' });
     stopRing();
     connectCall();
@@ -412,6 +424,7 @@ function acceptIncoming() {
 function declineIncoming() {
     const i = closeIncoming();
     if (!i) return;
+    if (i.real) { rtcDecline(i); return; }
     logCall({ contact: i.contact, kind: i.kind, dir: 'in', outcome: 'declined' });
 }
 
@@ -459,6 +472,7 @@ function toggleFavourite2(id) {
 
 function openStartCallModal() {
     const people = chats.filter(c => c.type !== 'group').sort((a, b) => a.name.localeCompare(b.name));
+    if (!people.length) { showToast(NET.real ? 'No contacts yet. Use "Call a number" or start a new chat first.' : 'No contacts yet'); return; }
     let chosen = people[0] && people[0].id, kind = 'voice';
     const body = document.createElement('div');
     const types = document.createElement('div');
@@ -488,15 +502,23 @@ function openCallNumberModal() {
     const body = document.createElement('div');
     body.className = 'poll-form';
     body.innerHTML = '<label class="field-label">Phone number</label><input type="tel" class="field" id="callNumber" placeholder="+254 7XX XXX XXX" autocomplete="off">';
+    const go = async (kind) => {
+        const raw = body.querySelector('input').value;
+        if (NET.real) {   // look the number up on the server (it doesn't have to be a saved contact)
+            try {
+                const c = await netAddContact('', raw);
+                renderSidebar();
+                startCall(c.id, kind);
+            } catch (e) { showToast(e.message); }
+            return;
+        }
+        const d = phoneDigits(raw);
+        const c = d.length >= 7 && chats.find(x => x.type !== 'group' && phoneDigits(x.phone) === d);
+        if (c) startCall(c.id, kind); else showToast("That number isn't on DUBI yet");
+    };
     openModal({
         title: 'Call a number', body,
-        buttons: [{ label: 'Cancel', kind: 'plain' }, {
-            label: 'Call', kind: 'primary', onClick: () => {
-                const d = phoneDigits(body.querySelector('input').value);
-                const c = d.length >= 7 && chats.find(x => x.type !== 'group' && phoneDigits(x.phone) === d);
-                if (c) startCall(c.id, 'voice'); else showToast("That number isn't on DUBI yet");
-            }
-        }]
+        buttons: [{ label: 'Cancel', kind: 'plain' }, { label: 'Video call', kind: 'plain', onClick: () => go('video') }, { label: 'Voice call', kind: 'primary', onClick: () => go('voice') }]
     });
     body.querySelector('input').focus();
 }
@@ -559,6 +581,7 @@ function joinCallLink(text) {
     const link = m && calls.links.find(l => l.code === m[1].toLowerCase());
     if (!link) { showToast('This call link is invalid or has expired'); return; }
     if (call) { showToast("You're already on a call"); return; }
+    if (NET.real) { showToast('Call links with real people arrive in a later phase'); return; }
     const people = chats.filter(c => c.type !== 'group' && !c.blocked);
     if (!people.length) return;
     const guest = people[Math.floor(Math.random() * people.length)];
@@ -578,6 +601,7 @@ function clearCallLog() {
 }
 
 function seedCalls() {
+    if (NET.real) return;
     if (calls.seeded) return;
     const now = Date.now();
     const add = (contact, kind, dir, outcome, minsAgo, duration) => calls.log.push({ id: newId(), contact, kind, dir, outcome, ts: now - minsAgo * 60000, duration: duration || 0 });
@@ -596,7 +620,7 @@ function setupCalls() {
     renderCalls();
     renderCallPane();
     updateCallsDot();
-    setInterval(() => { if (isActiveTab && !call && !incoming && Math.random() < INCOMING_CHANCE) simulateIncomingCall(); }, 60000);
+    setInterval(() => { if (!NET.real && isActiveTab && !call && !incoming && Math.random() < INCOMING_CHANCE) simulateIncomingCall(); }, 60000);
 
     const list = $('callsList');
     list.addEventListener('input', (e) => { if (e.target.id === 'callsSearch') { callUi.query = e.target.value; const pos = e.target.selectionStart; renderCalls(); const i = $('callsSearch'); i.focus(); i.setSelectionRange(pos, pos); } });
@@ -608,7 +632,7 @@ function setupCalls() {
                 items: [
                     { label: 'New call link', action: openCallLinkModal },
                     { label: 'Join call via link', action: openJoinLinkModal },
-                    { label: 'Simulate incoming call', action: () => simulateIncomingCall() },
+                    ...(NET.real ? [] : [{ label: 'Simulate incoming call', action: () => simulateIncomingCall() }]),
                     { label: 'Clear call log', danger: true, action: clearCallLog }
                 ]
             });
@@ -643,6 +667,7 @@ function setupCalls() {
     $('callSpeaker').addEventListener('click', toggleSpeaker);
     $('callShare').addEventListener('click', toggleShare);
     $('callAdd').addEventListener('click', openAddParticipant);
+    $('callDevices').addEventListener('click', rtcOpenDevices);
     $('callEnd').addEventListener('click', () => endCall());
     $('callMinimize').addEventListener('click', () => setMinimized(true));
     $('callMini').addEventListener('click', (e) => { if (e.target.closest('#callMiniEnd')) endCall(); else setMinimized(false); });

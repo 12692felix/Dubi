@@ -2,9 +2,9 @@
 // DUBI WEB - APP LOGIC (Phase 9: Calls)
 // ==========================================
 
-const STORAGE_KEY = 'dubi_data_v2';
-const NOTIF_DISMISS_KEY = 'dubi_notif_dismissed';
-const RECENT_EMOJI_KEY = 'dubi_recent_emojis';
+const STORAGE_KEY = 'dubi_data_v2' + NET_SUFFIX;
+const NOTIF_DISMISS_KEY = 'dubi_notif_dismissed' + NET_SUFFIX;
+const RECENT_EMOJI_KEY = 'dubi_recent_emojis' + NET_SUFFIX;
 const SOUND_ON = true;
 const STATUS_ORDER = { pending: 0, sent: 1, delivered: 2, read: 3 };
 
@@ -172,13 +172,14 @@ function loadData() {
             return;
         }
     } catch (e) { /* corrupted storage -> fall through to seed */ }
-    chats = seedData().map(normalizeChat);
+    chats = NET.real ? [] : seedData().map(normalizeChat);
     ensureContacts();
     saveData();
 }
 
 // Adds the default contacts as empty (hidden) chats so you can find them with search
 function ensureContacts() {
+    if (NET.real) return; // real accounts only have chats with real users
     DEFAULT_CONTACTS.forEach(c => {
         if (getChat(c.id)) return;
         chats.push(normalizeChat({
@@ -686,6 +687,7 @@ function openChat(id) {
 
     activeChatId = id;
     newWhileScrolled = 0;
+    netChatViewed(chat);
 
     // Remember where the unread messages begin so we can draw the divider
     divider = null;
@@ -960,6 +962,7 @@ function sendMessage() {
     renderSidebar();
     playSound('out');
 
+    if (chat.real) netStopTyping(chat.id);
     dispatchMessage(chat.id, msg.id, { reply: true });
 }
 
@@ -969,6 +972,11 @@ function dispatchMessage(chatId, msgId, opts = {}) {
     if (!navigator.onLine) return;
     const pendingMsg = findMsg(getChat(chatId), msgId);
     if (pendingMsg && pendingMsg.upload !== undefined) return; // still uploading; media.js dispatches when done
+    if (NET.real) { // real server: net.js sends it; the server's acks/status events drive the ticks
+        const rc = getChat(chatId);
+        if (rc && rc.real && pendingMsg && pendingMsg.status === 'pending') netSend(rc, pendingMsg);
+        return;
+    }
     later(() => setMessageStatus(chatId, msgId, 'sent'), 300);
     later(() => setMessageStatus(chatId, msgId, 'delivered'), 1100);
     if (isGroup(getChat(chatId))) groupDispatch(chatId, msgId); // groups.js: read once everyone has read
@@ -990,7 +998,7 @@ function setMessageStatus(chatId, msgId, status) {
     if (status === 'read') {
         msg.readAt = now;
         if (!msg.deliveredAt) msg.deliveredAt = now;
-        if (Math.random() < REACTION_CHANCE) later(() => contactReact(chatId, msgId), rand(1500, 4500));
+        if (!chat.real && Math.random() < REACTION_CHANCE) later(() => contactReact(chatId, msgId), rand(1500, 4500));
     }
     saveData();
 
@@ -1039,7 +1047,7 @@ function scheduleReply(chatId) {
     if (!isActiveTab || replyPending.has(chatId)) return;
     const target = getChat(chatId);
     if (isGroup(target)) { groupScheduleReply(chatId); return; }
-    if (target && target.blocked) return; // blocked contacts stay silent
+    if (target && (target.blocked || target.real)) return; // blocked contacts stay silent; real people reply for themselves
     if (!navigator.onLine) { chatsNeedingReply.add(chatId); return; }
 
     replyPending.add(chatId);
@@ -1084,7 +1092,7 @@ function receiveMessage(chatId, text, extra = {}) {
     // They can't reply without having read everything we sent
     const now = Date.now();
     if (isGroup(chat) && extra.from) groupMemberReplied(chat, extra.from);
-    (isGroup(chat) ? [] : chat.messages).forEach(m => {
+    (isGroup(chat) || chat.real ? [] : chat.messages).forEach(m => {
         if (m.sender === 'me' && !m.deleted && m.status !== 'pending' && m.status !== 'read') {
             m.status = 'read';
             m.readAt = now;
@@ -1218,6 +1226,8 @@ function showPopover(opts) {
 // 11. MESSAGE MENU + ACTIONS
 // ------------------------------------------
 function canEdit(msg) {
+    const ac = getActiveChat();
+    if (ac && ac.real) return false; // edits would only change my copy
     return msg.sender === 'me' && !msg.deleted && !msg.forwarded && !msg.media && !msg.poll && !msg.contact && (Date.now() - msg.timestamp) <= EDIT_WINDOW_MS;
 }
 
@@ -1269,6 +1279,7 @@ function toggleReaction(id, emoji) {
     const chat = getActiveChat();
     const msg = findMsg(chat, id);
     if (!msg || msg.deleted) return;
+    if (chat.real) { showToast('Reactions to real people arrive in a later phase'); return; }
 
     const reactions = Object.assign({}, msg.reactions);
     if (reactions.me === emoji) delete reactions.me; else reactions.me = emoji;
@@ -1496,7 +1507,7 @@ function openDeleteModal(ids) {
     const msgs = chat.messages.filter(m => ids.includes(m.id));
     if (!msgs.length) return;
 
-    const canEveryone = msgs.every(m => m.sender === 'me' && !m.deleted && (Date.now() - m.timestamp) <= DELETE_EVERYONE_MS);
+    const canEveryone = !chat.real && msgs.every(m => m.sender === 'me' && !m.deleted && (Date.now() - m.timestamp) <= DELETE_EVERYONE_MS);
     const buttons = [];
     if (canEveryone) buttons.push({ label: 'Delete for everyone', kind: 'danger', onClick: () => performDelete(ids, true) });
     buttons.push({ label: 'Delete for me', kind: 'danger', onClick: () => performDelete(ids, false) });
@@ -2492,6 +2503,7 @@ function renderAll() {
 // Coming back to the tab counts as reading the open chat
 function markViewedIfLooking() {
     const chat = getActiveChat();
+    netChatViewed(chat);
     if (chat && chat.unread > 0 && isLookingAtApp()) {
         chat.unread = 0;
         saveData();
@@ -2725,7 +2737,7 @@ document.addEventListener('DOMContentLoaded', () => {
             else if (!settings.enterSends && !e.shiftKey && !e.ctrlKey && !e.metaKey) { /* plain Enter = newline */ }
         }
     });
-    input.addEventListener('input', () => { autoResizeInput(); updateSendButton(); });
+    input.addEventListener('input', () => { autoResizeInput(); updateSendButton(); netTypingInput(); });
 
     // Scroll-to-bottom button appears/disappears as you scroll
     $('messages').addEventListener('scroll', updateScrollButton);

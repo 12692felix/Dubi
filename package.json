@@ -1,0 +1,10 @@
+{
+  "name": "dubi-server",
+  "version": "0.10.0",
+  "private": true,
+  "description": "DUBI backend: phone/OTP auth, JWT sessions, REST + WebSocket messaging",
+  "main": "server.js",
+  "scripts": { "start": "node server.js" },
+  "engines": { "node": ">=18" },
+  "dependencies": { "ws": "^8.18.0" }
+}

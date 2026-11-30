@@ -10,7 +10,7 @@
 // Messages from others carry `from: <member id>`; mine carry `readBy:{memberId: time}`.
 // =============================================
 
-const GROUPS_SEEDED_KEY = 'dubi_groups_seeded';
+const GROUPS_SEEDED_KEY = 'dubi_groups_seeded' + NET_SUFFIX;
 const MAX_GROUP_MEMBERS = 30;
 const MAX_GROUP_NAME = 25;
 const MEMBER_COLORS = ['#b71c1c', '#1565c0', '#2e7d32', '#6a1b9a', '#ef6c00', '#00838f', '#ad1457', '#4e342e', '#283593', '#558b2f'];
@@ -284,6 +284,7 @@ function openGroupMessageInfo(chat, msg) {
 
 // ---------- creating a group ----------
 function openNewGroupFlow() {
+    if (NET.real) { showToast('Groups with real people arrive in a later phase'); return; }
     const people = chats.filter(c => !isGroup(c)).sort((a, b) => a.name.localeCompare(b.name));
     const selected = new Set();
     openSidePanel('Add group members', (body) => {
@@ -652,6 +653,7 @@ function exitGroup(chatId) {
 
 // ---------- demo group ----------
 function ensureGroups() {
+    if (NET.real) return;
     if (safeGet(GROUPS_SEEDED_KEY) || chats.some(isGroup)) return;
     if (!getChat('daniel') || !getChat('felix') || !getChat('kevin')) return;
     const base = {

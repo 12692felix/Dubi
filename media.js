@@ -510,6 +510,7 @@ function handleFiles(files) {
 
 // ---------- attach menu ----------
 function openAttachMenu() {
+    if (NET.real) { showToast('Attachments need the media server (a later phase)'); return; }
     const chat = getActiveChat();
     if (!chat || !canSendTo(chat)) return;
     showPopover({
@@ -576,6 +577,7 @@ function onSendOrMic() {
 }
 
 async function startRecording() {
+    if (NET.real) { showToast('Voice notes need the media server (a later phase)'); return; }
     const chat = getActiveChat();
     if (!chat || !canSendTo(chat) || rec.active) return;
     if (!navigator.mediaDevices || !window.MediaRecorder) { showToast('Voice notes are not supported in this browser'); return; }

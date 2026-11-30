@@ -1488,3 +1488,26 @@ mark { background: #ffe082; color: inherit; border-radius: 2px; padding: 0 1px; 
 .call-screen.is-video.is-connected .call-avatar { display: none; }
 .call-self { position: absolute; right: 24px; bottom: 120px; width: 200px; border-radius: 10px; border: 2px solid #fff; z-index: 3; background: #000; }
 .call-mini { position: fixed; right: 20px; bottom: 20px; z-index: 175; display: flex; align-items: center; gap: 12px; padding: 10px 14px; border-radius: 28px; background: #202c33; color: #fff; cursor: pointer; box-shadow: 0 6px 20px rgba(0,0,0,.4); font-variant-numeric: tabular-nums; }
+
+/* ---------- Phase 10: login + linked devices ---------- */
+.login-overlay { position: fixed; inset: 0; z-index: 500; background: var(--bg-panel); display: flex; align-items: center; justify-content: center; padding: 16px; }
+.login-card { width: 100%; max-width: 380px; background: var(--bg-surface); border-radius: 12px; padding: 32px 28px; box-shadow: 0 6px 30px rgba(0,0,0,.12); text-align: center; }
+.login-logo { font-size: 30px; font-weight: 800; letter-spacing: 3px; color: var(--primary-red); margin-bottom: 18px; }
+.login-card h2 { font-size: 20px; font-weight: 600; color: var(--text-main); margin-bottom: 6px; }
+.login-sub { font-size: 13.5px; color: var(--text-muted); margin-bottom: 16px; line-height: 1.4; }
+.login-card .field { width: 100%; margin-bottom: 10px; text-align: center; }
+.login-card .form-error { min-height: 18px; margin-bottom: 8px; }
+.login-btn { width: 100%; padding: 11px; border: none; border-radius: 22px; background: var(--primary-red); color: #fff; font-size: 15px; font-weight: 600; cursor: pointer; }
+.login-btn:hover:not(:disabled) { background: var(--dark-red); }
+.login-btn:disabled { opacity: .55; cursor: default; }
+.login-link { margin-top: 14px; background: none; border: none; color: var(--primary-red); font-size: 13.5px; cursor: pointer; }
+.login-link:hover { text-decoration: underline; }
+.sess-out { margin-left: auto; border: 1px solid var(--primary-red); color: var(--primary-red); background: transparent; border-radius: 16px; padding: 5px 12px; font-size: 13px; cursor: pointer; }
+.sess-out:hover:not(:disabled) { background: var(--primary-red); color: #fff; }
+.sess-out:disabled { opacity: .5; }
+
+/* ---------- Phase 11: real calls ---------- */
+.call-remote video { display: none; position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
+.call-remote.real video { display: block; }
+.call-remote.real span { display: none; }
+.call-self { object-fit: cover; transform: scaleX(-1); }

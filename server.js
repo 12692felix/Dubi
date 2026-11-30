@@ -1,0 +1,404 @@
+'use strict';
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const { WebSocketServer } = require('ws');
+const { openStore } = require('./store');
+const A = require('./auth');
+
+const PORT = +process.env.PORT || 3000;
+// Find the client: env override, then ../client (recommended layout), then this same folder (flat layout)
+const CLIENT_DIR = (() => {
+    const candidates = [process.env.DUBI_CLIENT_DIR, path.join(__dirname, '..', 'client'), __dirname, process.cwd()].filter(Boolean).map(p => path.resolve(p));
+    return candidates.find(d => fs.existsSync(path.join(d, 'index.html'))) || candidates[1];
+})();
+const DB_FILE = process.env.DUBI_DB === 'memory' ? null : (process.env.DUBI_DB || path.join(__dirname, 'data', 'db.json'));
+const ACCESS_TTL = +process.env.DUBI_ACCESS_TTL || 15 * 60;       // seconds
+const MAX_TEXT = 4096;
+const RING_MS = +process.env.DUBI_RING_MS || 45000;       // how long a call rings before it counts as missed
+const DROP_GRACE_MS = +process.env.DUBI_DROP_GRACE_MS || 15000;  // signalling socket may vanish this long mid-call
+const UNREACHABLE_MS = 3000;                              // callee has no connected device: "ring" briefly, then missed
+const STUN = process.env.DUBI_STUN === undefined ? 'stun:stun.l.google.com:19302' : process.env.DUBI_STUN;
+const TURN_URL = process.env.DUBI_TURN_URL || '';          // e.g. turn:turn.example.com:3478,turns:turn.example.com:5349
+const TURN_SECRET = process.env.DUBI_TURN_SECRET || '';    // coturn static-auth-secret
+
+const store = openStore(DB_FILE);
+const db = store.db;
+const otp = A.createOtpManager({ fixed: process.env.DUBI_FIXED_OTP, maxRequests: +process.env.DUBI_OTP_MAX || 5 });
+
+// ---------- helpers ----------
+const sockets = new Map(); // userId -> Set<ws>
+const publicUser = u => ({ id: u.id, phone: u.phone, name: u.name, about: u.about });
+const selfUser = u => Object.assign(publicUser(u), { privacy: u.privacy });
+const isOnline = id => !!(sockets.get(id) && sockets.get(id).size);
+
+function json(res, code, obj) {
+    const s = JSON.stringify(obj);
+    res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+    res.end(s);
+}
+function readBody(req) {
+    return new Promise((resolve, reject) => {
+        let n = 0; const chunks = [];
+        req.on('data', c => { n += c.length; if (n > 64 * 1024) { reject(new Error('too_large')); req.destroy(); } else chunks.push(c); });
+        req.on('end', () => { try { resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : {}); } catch (e) { reject(new Error('bad_json')); } });
+        req.on('error', reject);
+    });
+}
+function authUser(req) {
+    const h = req.headers.authorization || '';
+    return authToken(h.startsWith('Bearer ') ? h.slice(7) : '');
+}
+function authToken(token) {
+    const p = A.verifyJwt(token, db.secret);
+    if (!p) return null;
+    const s = db.sessions[p.sid], u = db.users[p.sub];
+    if (!s || !u || s.userId !== u.id) return null;   // logged-out sessions die immediately
+    return { user: u, session: s };
+}
+function issueTokens(user, session) {
+    const refresh = session.id + '.' + A.newId(24);
+    session.refreshHash = A.sha256(refresh);
+    session.lastUsed = Date.now();
+    store.save();
+    return {
+        accessToken: A.signJwt({ sub: user.id, sid: session.id }, db.secret, ACCESS_TTL),
+        refreshToken: refresh,
+        expiresIn: ACCESS_TTL
+    };
+}
+function clean(s, max) { return typeof s === 'string' ? s.replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, max) : ''; }
+
+// ---------- messaging ----------
+function sendTo(userId, obj, except) {
+    const set = sockets.get(userId); if (!set) return;
+    const s = JSON.stringify(obj);
+    set.forEach(ws => { if (ws !== except && ws.readyState === 1) ws.send(s); });
+}
+function msgPayload(m) {
+    return { t: 'msg', id: m.id, seq: m.seq, from: m.from, fromUser: publicUser(db.users[m.from]), text: m.text, ts: m.ts };
+}
+// status as the sender is allowed to see it
+function visibleStatus(m) { return (m.status === 'read' && !m.receipt) ? 'delivered' : m.status; }
+
+function deliverPending(userId) {
+    Object.values(db.messages).forEach(m => { if (m.to === userId && m.status === 'sent') sendTo(userId, msgPayload(m)); });
+}
+function peersOf(userId) {
+    const set = new Set();
+    Object.values(db.messages).forEach(m => { if (m.from === userId) set.add(m.to); else if (m.to === userId) set.add(m.from); });
+    return set;
+}
+function presenceFor(viewer, subject) {
+    const hidden = viewer.privacy.lastSeen === 'nobody' || subject.privacy.lastSeen === 'nobody';
+    return { t: 'presence', user: subject.id, online: hidden ? false : isOnline(subject.id), lastSeen: hidden ? null : (subject.lastSeen || null), hidden };
+}
+function broadcastPresence(user) {
+    peersOf(user.id).forEach(pid => { const p = db.users[pid]; if (p) sendTo(pid, presenceFor(p, user)); });
+}
+
+function handleSend(ws, d) {
+    const me = ws.user;
+    const id = clean(d.id, 64), to = d.to, text = typeof d.text === 'string' ? d.text.slice(0, MAX_TEXT) : '';
+    if (!id || !text.trim() || !db.users[to] || to === me.id) return ws.send(JSON.stringify({ t: 'error', id, code: 'bad_message' }));
+    let m = db.messages[id];
+    if (m) {                                            // idempotent resend
+        if (m.from !== me.id) return ws.send(JSON.stringify({ t: 'error', id, code: 'id_taken' }));
+        return ws.send(JSON.stringify({ t: 'ack', id, status: visibleStatus(m) === 'pending' ? 'sent' : visibleStatus(m) }));
+    }
+    const ts = Math.min(Math.max(+d.ts || Date.now(), Date.now() - 86400000), Date.now() + 60000);
+    m = db.messages[id] = { id, seq: (db.seq = (db.seq || 0) + 1), from: me.id, to, text, ts, status: 'sent', receipt: false };
+    store.save();
+    ws.send(JSON.stringify({ t: 'ack', id, status: 'sent' }));
+    sendTo(me.id, Object.assign(msgPayload(m), { mine: true, to, toUser: publicUser(db.users[to]) }), ws);   // mirror to my other devices
+    sendTo(to, msgPayload(m));
+}
+function handleDelivered(ws, d) {
+    const m = db.messages[d.id];
+    if (!m || m.to !== ws.user.id || m.status !== 'sent') return;
+    m.status = 'delivered'; store.save();
+    sendTo(m.from, { t: 'status', id: m.id, status: 'delivered' });
+}
+function handleRead(ws, d) {
+    const me = ws.user, other = d.with;
+    let changed = false;
+    Object.values(db.messages).forEach(m => {
+        if (m.from !== other || m.to !== me.id || m.status === 'read') return;
+        m.status = 'read'; m.receipt = !!me.privacy.readReceipts; changed = true;
+        sendTo(other, { t: 'status', id: m.id, status: m.receipt ? 'read' : 'delivered' });
+    });
+    if (changed) store.save();
+}
+
+
+// ---------- calls (signalling only: media goes peer-to-peer, or via TURN) ----------
+const activeCalls = new Map();   // callId -> {id, from, to, kind, ts, state, answeredAt, ringTimer, dropTimers}
+const userCall = new Map();      // userId -> callId (busy check)
+
+function userBrief(id) { const u = db.users[id]; return u ? publicUser(u) : null; }
+function callsOf(userId) {
+    return Object.values(db.calls).filter(r => r.from === userId || r.to === userId).sort((a, b) => a.ts - b.ts).slice(-200)
+        .map(r => Object.assign({}, r, { fromUser: userBrief(r.from), toUser: userBrief(r.to) }));
+}
+function callMsg(userId, obj, except) { sendTo(userId, Object.assign({ t: 'call' }, obj), except); }
+function otherParty(c, userId) { return c.from === userId ? c.to : c.from; }
+
+function finalizeCall(c, outcome) {
+    if (!activeCalls.has(c.id)) return;
+    clearTimeout(c.ringTimer); Object.values(c.dropTimers).forEach(clearTimeout);
+    activeCalls.delete(c.id);
+    if (userCall.get(c.from) === c.id) userCall.delete(c.from);
+    if (userCall.get(c.to) === c.id) userCall.delete(c.to);
+    const duration = outcome === 'answered' && c.answeredAt ? Math.round((Date.now() - c.answeredAt) / 1000) : 0;
+    const rec = db.calls[c.id] = { id: c.id, from: c.from, to: c.to, kind: c.kind, ts: c.ts, outcome, duration };
+    store.save();
+    const out = Object.assign({}, rec, { fromUser: userBrief(c.from), toUser: userBrief(c.to) });
+    callMsg(c.from, { op: 'ended', record: out }); callMsg(c.to, { op: 'ended', record: out });
+}
+
+function handleCall(ws, d) {
+    const me = ws.user, id = typeof d.callId === 'string' ? d.callId.slice(0, 64) : '';
+    if (!id) return;
+    if (d.op === 'invite') {
+        const to = d.to, kind = d.kind === 'video' ? 'video' : 'voice';
+        if (!db.users[to] || to === me.id || activeCalls.has(id) || db.calls[id]) return callMsg(me.id, { op: 'error', callId: id, code: 'bad_call' }, undefined);
+        if (userCall.has(me.id)) return callMsg(me.id, { op: 'error', callId: id, code: 'already_in_call' });
+        const c = { id, from: me.id, to, kind, ts: Date.now(), state: 'ringing', answeredAt: 0, ringTimer: null, dropTimers: {} };
+        activeCalls.set(id, c);
+        if (userCall.has(to)) {                     // callee busy: caller hears busy, callee gets a missed call
+            userCall.set(me.id, id);
+            return void setTimeout(() => finalizeCall(c, 'busy'), 300);
+        }
+        userCall.set(me.id, id); userCall.set(to, id);
+        if (!isOnline(to)) { c.ringTimer = setTimeout(() => finalizeCall(c, 'missed'), UNREACHABLE_MS); return; }
+        callMsg(to, { op: 'invite', callId: id, from: me.id, fromUser: userBrief(me.id), kind });
+        callMsg(me.id, { op: 'ringing', callId: id });
+        c.ringTimer = setTimeout(() => finalizeCall(c, 'missed'), RING_MS);
+        return;
+    }
+    const c = activeCalls.get(id);
+    if (!c || (c.from !== me.id && c.to !== me.id)) return;
+    const peer = otherParty(c, me.id);
+    switch (d.op) {
+        case 'accept':
+            if (c.to !== me.id || c.state !== 'ringing') return;
+            clearTimeout(c.ringTimer); c.state = 'connected'; c.answeredAt = Date.now();
+            callMsg(c.from, { op: 'accepted', callId: id });
+            callMsg(me.id, { op: 'handled', callId: id }, ws);        // other devices of the callee stop ringing
+            return;
+        case 'decline':
+            if (c.to === me.id && c.state === 'ringing') finalizeCall(c, 'declined');
+            return;
+        case 'end':
+            if (c.state === 'connected') finalizeCall(c, 'answered');
+            else if (c.from === me.id) finalizeCall(c, 'missed');       // caller cancelled while ringing
+            else finalizeCall(c, 'declined');
+            return;
+        case 'signal':
+            if (c.state !== 'connected' || !d.data || typeof d.data !== 'object') return;
+            return callMsg(peer, { op: 'signal', callId: id, data: d.data });
+        case 'media':
+            if (c.state !== 'connected') return;
+            return callMsg(peer, { op: 'media', callId: id, muted: !!d.muted, camera: !!d.camera });
+    }
+}
+function callOnConnect(me, ws) {       // a (re)connecting device learns about the call in progress
+    const cid = userCall.get(me.id), c = cid && activeCalls.get(cid);
+    if (!c) return;
+    clearTimeout(c.dropTimers[me.id]); delete c.dropTimers[me.id];
+    if (c.state === 'ringing' && c.to === me.id) ws.send(JSON.stringify({ t: 'call', op: 'invite', callId: c.id, from: c.from, fromUser: userBrief(c.from), kind: c.kind }));
+    else if (c.state === 'ringing' && c.ringTimer && !isOnline(c.to)) { /* unreachable timer still running */ }
+    ws.send(JSON.stringify({ t: 'call', op: 'active', callId: c.id, state: c.state, kind: c.kind }));
+}
+function callOnDisconnect(me) {        // last signalling socket gone: give the app a grace period to reconnect
+    const cid = userCall.get(me.id), c = cid && activeCalls.get(cid);
+    if (!c) return;
+    c.dropTimers[me.id] = setTimeout(() => { if (!isOnline(me.id)) finalizeCall(c, c.state === 'connected' ? 'answered' : 'missed'); }, DROP_GRACE_MS);
+}
+
+// ---------- REST ----------
+const routes = [];
+const route = (method, re, fn) => routes.push({ method, re, fn });
+
+route('POST', /^\/api\/auth\/request-otp$/, async (req, res) => {
+    const b = await readBody(req); const phone = A.normalizePhone(b.phone);
+    if (!phone) return json(res, 400, { error: 'invalid_phone' });
+    const r = otp.request(phone);
+    if (r.error) return json(res, 429, { error: r.error });
+    console.log(`[OTP] ${phone} -> ${r.code}   (demo: printed here instead of sent by SMS)`);
+    json(res, 200, { ok: true, isNew: !Object.values(db.users).some(u => u.phone === phone) });
+});
+route('POST', /^\/api\/auth\/verify-otp$/, async (req, res) => {
+    const b = await readBody(req); const phone = A.normalizePhone(b.phone);
+    if (!phone) return json(res, 400, { error: 'invalid_phone' });
+    let user = Object.values(db.users).find(u => u.phone === phone);
+    const name = clean(b.name, 25);
+    if (!user && !name) return json(res, 400, { error: 'name_required' });
+    const r = otp.verify(phone, b.code);
+    if (r !== 'ok') return json(res, r === 'too_many_attempts' ? 429 : 401, { error: r });
+    if (!user) {
+        user = db.users[A.newId(9)] = { id: null, phone, name, about: 'Hey there! I am using DUBI.', privacy: { lastSeen: 'everyone', readReceipts: true }, createdAt: Date.now(), lastSeen: null };
+        user.id = Object.keys(db.users).find(k => db.users[k] === user);
+    }
+    const session = db.sessions[A.newId(9)] = { id: null, userId: user.id, device: clean(b.device, 80) || 'Unknown device', createdAt: Date.now(), lastUsed: Date.now() };
+    session.id = Object.keys(db.sessions).find(k => db.sessions[k] === session);
+    json(res, 200, Object.assign({ user: selfUser(user), sessionId: session.id }, issueTokens(user, session)));
+});
+route('POST', /^\/api\/auth\/refresh$/, async (req, res) => {
+    const b = await readBody(req); const tok = typeof b.refreshToken === 'string' ? b.refreshToken : '';
+    const s = db.sessions[tok.split('.')[0]];
+    if (!s || A.sha256(tok) !== s.refreshHash) return json(res, 401, { error: 'invalid_refresh' });
+    const user = db.users[s.userId];
+    json(res, 200, Object.assign({ user: selfUser(user) }, issueTokens(user, s)));   // rotates
+});
+route('POST', /^\/api\/auth\/logout$/, async (req, res, a) => {
+    revokeSession(a.session.id); json(res, 200, { ok: true });
+});
+route('GET', /^\/api\/me$/, async (req, res, a) => json(res, 200, { user: selfUser(a.user) }));
+route('PATCH', /^\/api\/me$/, async (req, res, a) => {
+    const b = await readBody(req), u = a.user;
+    if (typeof b.name === 'string' && clean(b.name, 25)) u.name = clean(b.name, 25);
+    if (typeof b.about === 'string') u.about = clean(b.about, 139);
+    if (b.privacy && typeof b.privacy === 'object') {
+        if (b.privacy.lastSeen === 'everyone' || b.privacy.lastSeen === 'nobody') u.privacy.lastSeen = b.privacy.lastSeen;
+        if (typeof b.privacy.readReceipts === 'boolean') u.privacy.readReceipts = b.privacy.readReceipts;
+    }
+    store.save();
+    if (b.privacy && b.privacy.lastSeen) broadcastPresence(u);
+    json(res, 200, { user: selfUser(u) });
+});
+route('GET', /^\/api\/sessions$/, async (req, res, a) => {
+    json(res, 200, { sessions: Object.values(db.sessions).filter(s => s.userId === a.user.id)
+        .map(s => ({ id: s.id, device: s.device, createdAt: s.createdAt, lastUsed: s.lastUsed, current: s.id === a.session.id })) });
+});
+route('DELETE', /^\/api\/sessions\/([\w-]+)$/, async (req, res, a, m) => {
+    const s = db.sessions[m[1]];
+    if (!s || s.userId !== a.user.id) return json(res, 404, { error: 'not_found' });
+    revokeSession(s.id); json(res, 200, { ok: true });
+});
+route('GET', /^\/api\/users\/lookup$/, async (req, res, a, m, url) => {
+    const phone = A.normalizePhone(url.searchParams.get('phone') || '');
+    if (!phone) return json(res, 400, { error: 'invalid_phone' });
+    const u = Object.values(db.users).find(x => x.phone === phone);
+    if (!u) return json(res, 404, { error: 'not_on_dubi' });
+    json(res, 200, { user: publicUser(u), presence: presenceFor(a.user, u) });
+});
+route('GET', /^\/api\/ice$/, async (req, res, a) => {
+    const servers = [];
+    if (STUN && STUN !== 'none') servers.push({ urls: STUN.split(',') });
+    if (TURN_URL && TURN_SECRET) {   // coturn "use-auth-secret": short-lived credentials, nothing static leaks to clients
+        const username = (Math.floor(Date.now() / 1000) + 6 * 3600) + ':' + a.user.id;
+        servers.push({ urls: TURN_URL.split(','), username, credential: crypto.createHmac('sha1', TURN_SECRET).update(username).digest('base64') });
+    }
+    json(res, 200, { iceServers: servers, turn: !!(TURN_URL && TURN_SECRET) });
+});
+route('GET', /^\/api\/sync$/, async (req, res, a) => {
+    const me = a.user.id, peers = new Set(), msgs = [];
+    Object.values(db.messages).forEach(m => {
+        if (m.from !== me && m.to !== me) return;
+        peers.add(m.from === me ? m.to : m.from);
+        msgs.push({ id: m.id, seq: m.seq, from: m.from, to: m.to, text: m.text, ts: m.ts, status: m.from === me ? visibleStatus(m) : m.status });
+    });
+    msgs.sort((x, y) => x.ts - y.ts);
+    json(res, 200, { peers: [...peers].map(id => ({ user: publicUser(db.users[id]), presence: presenceFor(a.user, db.users[id]) })), messages: msgs.slice(-5000), calls: callsOf(a.user.id) });
+});
+
+function revokeSession(sid) {
+    const s = db.sessions[sid]; if (!s) return;
+    delete db.sessions[sid]; store.save();
+    const set = sockets.get(s.userId);
+    if (set) set.forEach(ws => { if (ws.sessionId === sid) ws.close(4401, 'session_revoked'); });
+}
+
+// ---------- static ----------
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.png': 'image/png', '.svg': 'image/svg+xml', '.ico': 'image/x-icon' };
+function serveStatic(req, res, pathname) {
+    let rel = decodeURIComponent(pathname); if (rel === '/') rel = '/index.html';
+    const file = path.normalize(path.join(CLIENT_DIR, rel));
+    if (!file.startsWith(CLIENT_DIR + path.sep)) { res.writeHead(403); return res.end(); }
+    fs.readFile(file, (err, buf) => {
+        if (err) { res.writeHead(404); return res.end('Not found'); }
+        res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
+        res.end(buf);
+    });
+}
+
+const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://x');
+    try {
+        if (url.pathname.startsWith('/api/')) {
+            const r = routes.find(r => r.method === req.method && r.re.test(url.pathname));
+            if (!r) return json(res, 404, { error: 'not_found' });
+            let a = null;
+            if (!/\/api\/auth\/(request-otp|verify-otp|refresh)$/.test(url.pathname)) {
+                a = authUser(req); if (!a) return json(res, 401, { error: 'unauthorized' });
+            }
+            return await r.fn(req, res, a, url.pathname.match(r.re), url);
+        }
+        if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405); return res.end(); }
+        serveStatic(req, res, url.pathname);
+    } catch (e) {
+        if (!res.headersSent) json(res, e.message === 'too_large' ? 413 : e.message === 'bad_json' ? 400 : 500, { error: e.message === 'too_large' || e.message === 'bad_json' ? e.message : 'server_error' });
+        if (!['too_large', 'bad_json'].includes(e.message)) console.error(e);
+    }
+});
+
+// ---------- websocket ----------
+const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
+server.on('upgrade', (req, socket, head) => {
+    const url = new URL(req.url, 'http://x');
+    if (url.pathname !== '/ws') return socket.destroy();
+    const a = authToken(url.searchParams.get('token') || '');
+    wss.handleUpgrade(req, socket, head, ws => {
+        if (!a) return ws.close(4401, 'unauthorized');
+        ws.user = a.user; ws.sessionId = a.session.id; ws.alive = true; ws.bucket = { n: 0, t: Date.now() };
+        wss.emit('connection', ws);
+    });
+});
+wss.on('connection', ws => {
+    const me = ws.user;
+    const wasOnline = isOnline(me.id);
+    if (!sockets.has(me.id)) sockets.set(me.id, new Set());
+    sockets.get(me.id).add(ws);
+    ws.send(JSON.stringify({ t: 'hello', user: selfUser(me) }));
+    peersOf(me.id).forEach(pid => ws.send(JSON.stringify(presenceFor(me, db.users[pid]))));
+    deliverPending(me.id);
+    callOnConnect(me, ws);
+    if (!wasOnline) broadcastPresence(me);
+
+    ws.on('pong', () => { ws.alive = true; });
+    ws.on('message', raw => {
+        const now = Date.now();
+        if (now - ws.bucket.t > 10000) ws.bucket = { n: 0, t: now };
+        if (++ws.bucket.n > 200) return ws.close(4429, 'rate_limited');
+        let d; try { d = JSON.parse(raw.toString()); } catch (e) { return; }
+        if (!d || typeof d !== 'object') return;
+        if (!db.sessions[ws.sessionId]) return ws.close(4401, 'session_revoked');
+        switch (d.t) {
+            case 'send': return handleSend(ws, d);
+            case 'delivered': return handleDelivered(ws, d);
+            case 'read': return handleRead(ws, d);
+            case 'call': return handleCall(ws, d);
+            case 'typing':
+                if (db.users[d.to]) sendTo(d.to, { t: 'typing', from: me.id, on: !!d.on });
+                return;
+            case 'ping': return ws.send('{"t":"pong"}');
+        }
+    });
+    ws.on('close', () => {
+        const set = sockets.get(me.id);
+        if (set) { set.delete(ws); if (!set.size) sockets.delete(me.id); }
+        if (!isOnline(me.id)) { me.lastSeen = Date.now(); store.save(); broadcastPresence(me); callOnDisconnect(me); }
+    });
+    ws.on('error', () => {});
+});
+const heartbeat = setInterval(() => {
+    wss.clients.forEach(ws => { if (!ws.alive) return ws.terminate(); ws.alive = false; ws.ping(); });
+}, 30000);
+
+function shutdown() { clearInterval(heartbeat); store.close(); process.exit(0); }
+process.on('SIGINT', shutdown); process.on('SIGTERM', shutdown);
+
+if (!fs.existsSync(path.join(CLIENT_DIR, 'index.html'))) console.warn('WARNING: index.html not found in ' + CLIENT_DIR + ' (set DUBI_CLIENT_DIR)');
+server.listen(PORT, () => console.log(`DUBI server on http://localhost:${PORT}  (client: ${CLIENT_DIR}, db: ${DB_FILE || 'memory'})`));

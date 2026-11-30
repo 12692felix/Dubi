@@ -10,7 +10,7 @@
 //   muted:[ids], privacy:{mode:'all'|'except'|'only', list:[ids]}, seeded }
 // =============================================
 
-const STATUS_KEY = 'dubi_status';
+const STATUS_KEY = 'dubi_status' + NET_SUFFIX;
 const STATUS_TTL_MS = 24 * 3600 * 1000;
 const STATUS_MAX_VIDEO_SECONDS = 60;      // WhatsApp trims to 30 s; verify before copying the number
 const STATUS_MAX_TEXT = 700;
@@ -197,6 +197,7 @@ function contactPosts() {
 }
 
 function seedStatus() {
+    if (NET.real) return;
     if (status.seeded) return;
     const now = Date.now();
     const mk = (owner, text, bg, minsAgo, seen) => status.posts.push({
@@ -594,7 +595,7 @@ function setupStatus() {
             renderStatusList();
         }
     }, 1000);
-    setInterval(() => { if (isActiveTab && Math.random() < STATUS_POST_CHANCE) contactPosts(); }, 45000);
+    setInterval(() => { if (!NET.real && isActiveTab && Math.random() < STATUS_POST_CHANCE) contactPosts(); }, 45000);
 
     const list = $('statusList');
     list.addEventListener('click', (e) => {

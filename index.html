@@ -345,20 +345,22 @@
     <!-- Call screen -->
     <div class="call-screen hidden" id="callScreen">
         <button class="icon-btn call-min" id="callMinimize" title="Minimize" aria-label="Minimize call">▁</button>
-        <div class="call-remote hidden" id="callRemote"><span>Video from the other side would appear here</span></div>
+        <div class="call-remote hidden" id="callRemote"><video id="callRemoteVideo" autoplay playsinline muted></video><span>Video from the other side would appear here</span></div>
+        <audio id="callRemoteAudio" autoplay></audio>
         <video class="call-self hidden" id="callSelf" autoplay playsinline muted></video>
         <div class="call-center">
             <div class="avatar call-avatar" id="callAvatar"></div>
             <h2 id="callName"></h2>
             <div class="call-kind" id="callKind"></div>
             <div class="call-state" id="callState">Calling…</div>
-            <div class="call-flags"><span id="callMuteIndicator" class="hidden">🔇 You are muted</span><span id="callSharing" class="hidden">🖥️ You are sharing your screen</span></div>
+            <div class="call-flags"><span id="callMuteIndicator" class="hidden">🔇 You are muted</span><span id="callSharing" class="hidden">🖥️ You are sharing your screen</span><span id="callPeerMuted" class="hidden"></span><span id="callQuality" class="hidden"></span></div>
         </div>
         <div class="call-controls" id="callControls">
             <button class="call-btn" id="callCam" aria-label="Camera">🎥</button>
             <button class="call-btn" id="callShare" aria-label="Share screen" title="Share screen">🖥️</button>
             <button class="call-btn" id="callSpeaker" aria-label="Speaker" title="Speaker">🔊</button>
             <button class="call-btn" id="callMute" aria-label="Mute" title="Mute">🎤</button>
+            <button class="call-btn hidden" id="callDevices" aria-label="Devices" title="Audio and video devices">⚙️</button>
             <button class="call-btn" id="callAdd" aria-label="Add participant" title="Add participant">➕</button>
             <button class="call-btn decline" id="callEnd" aria-label="End call" title="End call">📞</button>
         </div>
@@ -380,11 +382,13 @@
         </div>
     </div>
 
+    <script src="net.js"></script>
     <script src="media.js"></script>
     <script src="panels.js"></script>
     <script src="groups.js"></script>
     <script src="status.js"></script>
     <script src="calls.js"></script>
+    <script src="rtc.js"></script>
     <script src="app.js"></script>
 </body>
 </html>
