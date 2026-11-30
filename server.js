@@ -3,6 +3,8 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { pipeline } = require('stream/promises');
+const { Transform } = require('stream');
 const { WebSocketServer } = require('ws');
 const { openStore } = require('./store');
 const A = require('./auth');
@@ -16,6 +18,9 @@ const CLIENT_DIR = (() => {
 const DB_FILE = process.env.DUBI_DB === 'memory' ? null : (process.env.DUBI_DB || path.join(__dirname, 'data', 'db.json'));
 const ACCESS_TTL = +process.env.DUBI_ACCESS_TTL || 15 * 60;       // seconds
 const MAX_TEXT = 4096;
+const MAX_MEDIA_BYTES = 64 * 1024 * 1024;
+const MEDIA_DIR = path.resolve(process.env.DUBI_MEDIA_DIR || path.join(__dirname, 'data', 'media'));
+fs.mkdirSync(MEDIA_DIR, { recursive: true });
 const RING_MS = +process.env.DUBI_RING_MS || 45000;       // how long a call rings before it counts as missed
 const DROP_GRACE_MS = +process.env.DUBI_DROP_GRACE_MS || 15000;  // signalling socket may vanish this long mid-call
 const UNREACHABLE_MS = 3000;                              // callee has no connected device: "ring" briefly, then missed
@@ -25,6 +30,7 @@ const TURN_SECRET = process.env.DUBI_TURN_SECRET || '';    // coturn static-auth
 
 const store = openStore(DB_FILE);
 const db = store.db;
+db.media = db.media || {};   // id -> {id, owner, size, mime, ts, allowed:[userIds]}
 const otp = A.createOtpManager({ fixed: process.env.DUBI_FIXED_OTP, maxRequests: +process.env.DUBI_OTP_MAX || 5 });
 
 // ---------- helpers ----------
@@ -77,7 +83,7 @@ function sendTo(userId, obj, except) {
     set.forEach(ws => { if (ws !== except && ws.readyState === 1) ws.send(s); });
 }
 function msgPayload(m) {
-    return { t: 'msg', id: m.id, seq: m.seq, from: m.from, fromUser: publicUser(db.users[m.from]), text: m.text, ts: m.ts };
+    return { t: 'msg', id: m.id, seq: m.seq, from: m.from, fromUser: publicUser(db.users[m.from]), text: m.text, ts: m.ts, media: m.media, contact: m.contact, reply: m.reply };
 }
 // status as the sender is allowed to see it
 function visibleStatus(m) { return (m.status === 'read' && !m.receipt) ? 'delivered' : m.status; }
@@ -98,17 +104,56 @@ function broadcastPresence(user) {
     peersOf(user.id).forEach(pid => { const p = db.users[pid]; if (p) sendTo(pid, presenceFor(p, user)); });
 }
 
+const MEDIA_KINDS = new Set(['image', 'video', 'audio', 'doc']);
+const MIME_RE = /^[a-z0-9][a-z0-9.+-]{0,60}\/[a-z0-9][a-z0-9.+-]{0,100}$/i;
+const THUMB_RE = /^data:image\/jpeg;base64,[A-Za-z0-9+\/=]+$/;
+const num = (v, lo, hi) => (typeof v === 'number' && isFinite(v)) ? Math.min(hi, Math.max(lo, v)) : undefined;
+
+// Only metadata the server can vouch for is relayed: file facts come from the stored upload, and the sender must own (or have received) every file.
+function sanitizeMedia(items, userId) {
+    if (!Array.isArray(items) || !items.length || items.length > 30) return null;
+    const out = [];
+    for (const it of items) {
+        if (!it || typeof it !== 'object') return null;
+        const rec = db.media[it.mid];
+        if (!rec || !rec.allowed.includes(userId) || !MEDIA_KINDS.has(it.kind)) return null;
+        const o = { mid: rec.id, kind: it.kind, name: clean(it.name, 120) || 'file', mime: rec.mime, size: rec.size };
+        const w = num(it.w, 0, 20000), h = num(it.h, 0, 20000), dur = num(it.duration, 0, 86400);
+        if (w) o.w = Math.round(w); if (h) o.h = Math.round(h); if (dur !== undefined) o.duration = dur;
+        if (Array.isArray(it.peaks)) o.peaks = it.peaks.slice(0, 64).map(x => Math.round(100 * (num(x, 0, 1) || 0)) / 100);
+        if (typeof it.thumb === 'string' && it.thumb.length <= 24000 && THUMB_RE.test(it.thumb)) o.thumb = it.thumb;
+        out.push(o);
+    }
+    return out;
+}
+function sanitizeContact(c) {
+    if (!c || typeof c !== 'object') return null;
+    const name = clean(c.name, 40), phone = clean(c.phone, 24);
+    return name ? { name, phone } : null;
+}
+function sanitizeReply(r) {
+    if (!r || typeof r !== 'object' || typeof r.id !== 'string') return null;
+    return { id: r.id.slice(0, 64), text: clean(typeof r.text === 'string' ? r.text : '', 200) };
+}
+
 function handleSend(ws, d) {
     const me = ws.user;
     const id = clean(d.id, 64), to = d.to, text = typeof d.text === 'string' ? d.text.slice(0, MAX_TEXT) : '';
-    if (!id || !text.trim() || !db.users[to] || to === me.id) return ws.send(JSON.stringify({ t: 'error', id, code: 'bad_message' }));
+    const bad = () => ws.send(JSON.stringify({ t: 'error', id, code: 'bad_message' }));
     let m = db.messages[id];
+    if (!id || !db.users[to] || to === me.id) return bad();
     if (m) {                                            // idempotent resend
         if (m.from !== me.id) return ws.send(JSON.stringify({ t: 'error', id, code: 'id_taken' }));
         return ws.send(JSON.stringify({ t: 'ack', id, status: visibleStatus(m) === 'pending' ? 'sent' : visibleStatus(m) }));
     }
+    const media = d.media ? sanitizeMedia(d.media, me.id) : null, contact = sanitizeContact(d.contact), reply = sanitizeReply(d.reply);
+    if (d.media && !media) return bad();
+    if (!text.trim() && !media && !contact) return bad();
     const ts = Math.min(Math.max(+d.ts || Date.now(), Date.now() - 86400000), Date.now() + 60000);
     m = db.messages[id] = { id, seq: (db.seq = (db.seq || 0) + 1), from: me.id, to, text, ts, status: 'sent', receipt: false };
+    if (media) { m.media = media; media.forEach(x => { const r = db.media[x.mid]; if (!r.allowed.includes(to)) r.allowed.push(to); }); }
+    if (contact) m.contact = contact;
+    if (reply) m.reply = reply;
     store.save();
     ws.send(JSON.stringify({ t: 'ack', id, status: 'sent' }));
     sendTo(me.id, Object.assign(msgPayload(m), { mine: true, to, toUser: publicUser(db.users[to]) }), ws);   // mirror to my other devices
@@ -298,7 +343,7 @@ route('GET', /^\/api\/sync$/, async (req, res, a) => {
     Object.values(db.messages).forEach(m => {
         if (m.from !== me && m.to !== me) return;
         peers.add(m.from === me ? m.to : m.from);
-        msgs.push({ id: m.id, seq: m.seq, from: m.from, to: m.to, text: m.text, ts: m.ts, status: m.from === me ? visibleStatus(m) : m.status });
+        msgs.push({ id: m.id, seq: m.seq, from: m.from, to: m.to, text: m.text, ts: m.ts, media: m.media, contact: m.contact, reply: m.reply, status: m.from === me ? visibleStatus(m) : m.status });
     });
     msgs.sort((x, y) => x.ts - y.ts);
     json(res, 200, { peers: [...peers].map(id => ({ user: publicUser(db.users[id]), presence: presenceFor(a.user, db.users[id]) })), messages: msgs.slice(-5000), calls: callsOf(a.user.id) });
@@ -310,6 +355,42 @@ function revokeSession(sid) {
     const set = sockets.get(s.userId);
     if (set) set.forEach(ws => { if (ws.sessionId === sid) ws.close(4401, 'session_revoked'); });
 }
+
+// ---------- media (upload / download) ----------
+// Files live on disk, outside the web root.  A file can only be fetched by people it was sent to (or its owner).
+const upRate = new Map();
+async function handleUpload(req, res, a) {
+    const len = +req.headers['content-length'];
+    if (!len) return json(res, 411, { error: 'length_required' });
+    if (len > MAX_MEDIA_BYTES) return json(res, 413, { error: 'too_large' });
+    const now = Date.now();
+    const recent = (upRate.get(a.user.id) || []).filter(t => now - t < 60000);
+    if (recent.length >= 40) return json(res, 429, { error: 'too_many_uploads' });
+    recent.push(now); upRate.set(a.user.id, recent);
+    const ct = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+    const mime = MIME_RE.test(ct) ? ct : 'application/octet-stream';
+    const id = A.newId(15), file = path.join(MEDIA_DIR, id);
+    let n = 0;
+    const counter = new Transform({ transform(chunk, enc, cb) { n += chunk.length; cb(n > MAX_MEDIA_BYTES || n > len ? new Error('too_large') : null, chunk); } });
+    try { await pipeline(req, counter, fs.createWriteStream(file)); }
+    catch (e) { fs.unlink(file, () => {}); return json(res, 413, { error: 'too_large' }); }
+    if (n !== len) { fs.unlink(file, () => {}); return json(res, 400, { error: 'incomplete' }); }
+    db.media[id] = { id, owner: a.user.id, size: n, mime, ts: now, allowed: [a.user.id] };
+    store.save();
+    json(res, 200, { mid: id });
+}
+function handleDownload(req, res, a, id) {
+    const rec = db.media[id];
+    if (!rec || !rec.allowed.includes(a.user.id)) return json(res, 404, { error: 'not_found' });   // same answer for "missing" and "not yours"
+    res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': rec.size, 'Cache-Control': 'private, max-age=86400', 'X-Content-Type-Options': 'nosniff', 'Content-Disposition': 'attachment' });
+    fs.createReadStream(path.join(MEDIA_DIR, rec.id)).on('error', () => res.destroy()).pipe(res);
+}
+function sweepMedia() {   // uploads that never got attached to a message are removed after 24 h
+    const now = Date.now();
+    Object.values(db.media).forEach(r => { if (r.allowed.length === 1 && now - r.ts > 24 * 3600 * 1000) { delete db.media[r.id]; fs.unlink(path.join(MEDIA_DIR, r.id), () => {}); store.save(); } });
+}
+sweepMedia();
+setInterval(sweepMedia, 3600 * 1000).unref();
 
 // ---------- static ----------
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.png': 'image/png', '.svg': 'image/svg+xml', '.ico': 'image/x-icon' };
@@ -328,6 +409,11 @@ const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://x');
     try {
         if (url.pathname.startsWith('/api/')) {
+            const mm = /^\/api\/media(?:\/([\w-]+))?$/.exec(url.pathname);
+            if (mm && ((req.method === 'POST' && !mm[1]) || (req.method === 'GET' && mm[1]))) {
+                const au = authUser(req); if (!au) return json(res, 401, { error: 'unauthorized' });
+                return mm[1] ? handleDownload(req, res, au, mm[1]) : await handleUpload(req, res, au);
+            }
             const r = routes.find(r => r.method === req.method && r.re.test(url.pathname));
             if (!r) return json(res, 404, { error: 'not_found' });
             let a = null;
@@ -345,7 +431,7 @@ const server = http.createServer(async (req, res) => {
 });
 
 // ---------- websocket ----------
-const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
+const wss = new WebSocketServer({ noServer: true, maxPayload: 256 * 1024 });
 server.on('upgrade', (req, socket, head) => {
     const url = new URL(req.url, 'http://x');
     if (url.pathname !== '/ws') return socket.destroy();

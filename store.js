@@ -6,7 +6,7 @@ const path = require('path');
 const crypto = require('crypto');
 
 function openStore(file) {
-    let db = { secret: crypto.randomBytes(32).toString('hex'), users: {}, sessions: {}, messages: {}, calls: {}, seq: 0 };
+    let db = { secret: crypto.randomBytes(32).toString('hex'), users: {}, sessions: {}, messages: {}, calls: {}, media: {}, seq: 0 };
     if (file) {
         try { db = Object.assign(db, JSON.parse(fs.readFileSync(file, 'utf8'))); } catch (e) { /* new db */ }
     }

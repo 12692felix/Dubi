@@ -214,7 +214,7 @@ async function netSync() {
         if (local) { if (mine) setMessageStatus(chat.id, m.id, m.status); return; }
         if ((m.seq || 0) <= since) return;                 // already seen on this device (maybe deleted since)
         if (!mine && m.status === 'sent') return;          // the socket will push it
-        const msg = { id: m.id, text: m.text, sender: mine ? 'me' : 'them', timestamp: m.ts, status: mine ? m.status : 'read' };
+        const msg = Object.assign({ id: m.id, text: m.text, sender: mine ? 'me' : 'them', timestamp: m.ts, status: mine ? m.status : 'read' }, netIncomingExtra(chat, m));
         chat.messages.push(msg); changed = true;
         chat.hidden = false; touchChat(chat, m.ts);
         if (!mine && m.status !== 'read') { chat.unread += 1; netSend2({ t: 'delivered', id: m.id }); }
@@ -276,7 +276,7 @@ function netOnMessage(d) {
             wsConnecting = false; wsRetry = 0; NET.ready = true;
             NET.auth.user = d.user; netStoreAuth();
             netUpdateBanner();
-            netSync().then(() => flushPending()).catch(() => {});
+            netSync().then(() => { netResumeUploads(); flushPending(); }).catch(() => {});
             break;
         case 'ack': {
             const cid = wsChatOf[d.id] || netFindChatOfMsg(d.id);
@@ -300,7 +300,10 @@ function netOnMessage(d) {
         case 'presence': netApplyPresence(d); break;
         case 'call': rtcOnEvent(d); break;
         case 'error': {
-            if (d.id) { const cid = netFindChatOfMsg(d.id); if (cid) showToast('Message could not be sent'); }
+            if (d.id && d.code === 'bad_message') {   // the server will never accept this one: don't retry forever
+                const cid = netFindChatOfMsg(d.id), chat = cid && getChat(cid);
+                if (chat) { chat.messages = chat.messages.filter(m => m.id !== d.id); saveData(); renderSidebar(); if (activeChatId === cid) renderMessages('keep'); showToast('That message could not be sent'); }
+            }
             break;
         }
     }
@@ -317,7 +320,7 @@ function netIncoming(d) {
     if (d.mine) {      // sent from my other device
         const chat = netEnsureChat(d.toUser);
         if (findMsg(chat, d.id)) return;
-        chat.messages.push({ id: d.id, text: d.text, sender: 'me', timestamp: d.ts, status: 'sent' });
+        chat.messages.push(Object.assign({ id: d.id, text: d.text, sender: 'me', timestamp: d.ts, status: 'sent' }, netIncomingExtra(chat, d)));
         chat.hidden = false; touchChat(chat, d.ts); saveData(); renderSidebar();
         if (activeChatId === chat.id) renderMessages('bottom');
         return;
@@ -325,7 +328,9 @@ function netIncoming(d) {
     const chat = netEnsureChat(d.fromUser);
     if (findMsg(chat, d.id)) { netSend2({ t: 'delivered', id: d.id }); return; }   // duplicate push
     if (chat.blocked) { netSend2({ t: 'delivered', id: d.id }); return; }
-    receiveMessage(chat.id, d.text, { id: d.id, timestamp: d.ts });
+    const extra = netIncomingExtra(chat, d);
+    receiveMessage(chat.id, d.text || '', Object.assign({ id: d.id, timestamp: d.ts }, extra));
+    (extra.media || []).filter(it => it.size <= AUTO_DOWNLOAD_BYTES).forEach(it => netFetchRemote(it.id, true));
     netSend2({ t: 'delivered', id: d.id });
     if (isViewing(chat.id)) netSend2({ t: 'read', with: chat.id });
 }
@@ -334,7 +339,7 @@ function netIncoming(d) {
 function netSend(chat, msg) {
     if (!NET.ready) return;                    // flushPending() retries after reconnect
     wsChatOf[msg.id] = chat.id;
-    netSend2({ t: 'send', id: msg.id, to: chat.id, text: msg.text, ts: msg.timestamp });
+    netSend2(Object.assign({ t: 'send', id: msg.id, to: chat.id, text: msg.text || '', ts: msg.timestamp }, netExtraFields(msg)));
 }
 function netChatViewed(chat) {
     if (NET.real && NET.ready && chat && chat.real && isLookingAtApp()) netSend2({ t: 'read', with: chat.id });
@@ -394,3 +399,160 @@ setInterval(() => {
 }, 500);
 window.addEventListener('online', () => { wsNextTry = 0; });
 window.addEventListener('beforeunload', () => { if (NET.ws) try { NET.ws.close(1000); } catch (e) { /* ignore */ } });
+
+
+// =============================================
+// Phase 12: media for real chats
+// Files are uploaded to the server (POST /api/media) and referenced by id in the message;
+// the receiver downloads them (auto for small files, on demand for big ones) into IndexedDB.
+// =============================================
+const AUTO_DOWNLOAD_BYTES = 8 * 1024 * 1024;
+const netUploads = {};            // msgId -> {xhr, aborted}
+const netMediaIndex = new Map();  // local blob id -> media item (for on-demand download)
+const netDownloads = new Map();   // local blob id -> in-flight promise
+
+// what a message carries besides its text
+function netExtraFields(msg) {
+    const f = {};
+    if (msg.media && msg.media.length) {
+        f.media = msg.media.map(m => ({ mid: m.mid, kind: m.kind, name: m.name, w: m.w, h: m.h, duration: m.duration, peaks: m.peaks,
+            thumb: m.thumb && m.thumb.length <= 19000 ? m.thumb : undefined }));
+    }
+    if (msg.contact) f.contact = { name: msg.contact.name, phone: msg.contact.phone };
+    if (msg.replyTo && !String(msg.replyTo.id).startsWith('status:')) f.reply = { id: msg.replyTo.id, text: msg.replyTo.text };
+    return f;
+}
+
+// server message -> extra fields for the local message object
+function netIncomingExtra(chat, d) {
+    const x = {};
+    if (d.media && d.media.length) {
+        x.media = d.media.map(m => {
+            const it = { id: 'r_' + m.mid, mid: m.mid, kind: m.kind, name: m.name, mime: m.mime, size: m.size, w: m.w, h: m.h, duration: m.duration, thumb: m.thumb, peaks: m.peaks };
+            netMediaIndex.set(it.id, it);
+            return it;
+        });
+    }
+    if (d.contact) x.contact = d.contact;
+    if (d.reply) { const orig = findMsg(chat, d.reply.id); x.replyTo = { id: d.reply.id, sender: orig ? orig.sender : 'them', text: d.reply.text }; }
+    return x;
+}
+
+async function netFreshToken() {
+    if (netJwtExp(NET.auth.accessToken) - Date.now() < 20000) await netRefresh();
+    return NET.auth.accessToken;
+}
+
+// ---------- download ----------
+function netFindMediaItem(id) {
+    if (netMediaIndex.has(id)) return netMediaIndex.get(id);
+    for (const c of chats) for (const m of c.messages) for (const it of (m.media || [])) if (it.id === id && it.mid) { netMediaIndex.set(id, it); return it; }
+    return null;
+}
+function netSafeMime(it) {
+    const mime = String(it.mime || '');
+    if (it.kind === 'image' && /^image\/(jpeg|png|gif|webp|bmp|avif|svg\+xml)$/.test(mime)) return mime;
+    if (it.kind === 'video' && /^video\//.test(mime)) return mime;
+    if (it.kind === 'audio' && /^audio\//.test(mime)) return mime;
+    return 'application/octet-stream';
+}
+// used by getBlob() in media.js when a file isn't on this device yet
+function netFetchRemote(id, quiet) {
+    if (!NET.real) return Promise.resolve(null);
+    const it = netFindMediaItem(id);
+    if (!it) return Promise.resolve(null);
+    if (netDownloads.has(id)) return netDownloads.get(id);
+    if (!quiet && it.size > 2 * 1024 * 1024) showToast('Downloading…');
+    const p = (async () => {
+        for (let attempt = 0; attempt < 2; attempt++) {
+            try {
+                const r = await fetch('/api/media/' + encodeURIComponent(it.mid), { headers: { Authorization: 'Bearer ' + await netFreshToken() } });
+                if (r.status === 401 && attempt === 0) { await netRefresh(); continue; }
+                if (!r.ok) return null;
+                const blob = new Blob([await r.arrayBuffer()], { type: netSafeMime(it) });
+                await putBlob(id, blob);
+                return blob;
+            } catch (e) { if (attempt) return null; }
+        }
+        return null;
+    })().finally(() => netDownloads.delete(id));
+    netDownloads.set(id, p);
+    return p;
+}
+
+// ---------- upload ----------
+function netUploadBlob(blob, msgId, onProgress) {
+    return new Promise(async (resolve, reject) => {
+        let token;
+        try { token = await netFreshToken(); } catch (e) { reject(e); return; }
+        const rec = netUploads[msgId];
+        if (!rec || rec.aborted) { reject(new Error('aborted')); return; }
+        const xhr = new XMLHttpRequest();
+        rec.xhr = xhr;
+        xhr.open('POST', '/api/media');
+        xhr.setRequestHeader('Authorization', 'Bearer ' + token);
+        xhr.setRequestHeader('Content-Type', blob.type || 'application/octet-stream');
+        xhr.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(e.loaded / e.total); };
+        xhr.onload = () => {
+            if (xhr.status === 200) { try { resolve(JSON.parse(xhr.responseText).mid); return; } catch (e) { /* fall through */ } }
+            const err = new Error('upload_' + xhr.status); err.status = xhr.status; reject(err);
+        };
+        xhr.onerror = () => reject(new Error('network'));
+        xhr.onabort = () => reject(new Error('aborted'));
+        xhr.send(blob);
+    });
+}
+
+function netPaintUpload(msgId, frac) {
+    const el = document.querySelector(`#messages [data-msg-id="${msgId}"] .ring-fg`);
+    if (el) el.setAttribute('stroke-dashoffset', (2 * Math.PI * 16 * (1 - frac)).toFixed(1));
+}
+
+async function netUploadMsg(chatId, msgId) {
+    if (netUploads[msgId] || !NET.real) return;
+    const chat = getChat(chatId), msg = findMsg(chat, msgId);
+    if (!msg || !msg.media || msg.upload === undefined) return;
+    const rec = netUploads[msgId] = { xhr: null, aborted: false };
+    const todo = msg.media.filter(it => !it.mid);
+    const total = todo.reduce((a, it) => a + (it.size || 1), 0) || 1;
+    let done = 0;
+    try {
+        for (const it of todo) {
+            const blob = await getBlob(it.id);
+            if (!blob) throw Object.assign(new Error('missing_file'), { permanent: true });
+            it.mid = await netUploadBlob(blob, msgId, (f) => {
+                msg.upload = Math.min(0.97, (done + f * (it.size || 1)) / total);
+                netPaintUpload(msgId, msg.upload);
+            });
+            done += it.size || 1;
+            saveData();
+        }
+        delete netUploads[msgId];
+        delete msg._tries;
+        if (findMsg(getChat(chatId), msgId)) {
+            delete msg.upload;
+            saveData();
+            if (chatId === activeChatId) renderMessages('keep');
+            dispatchMessage(chatId, msgId, { reply: false });
+        }
+    } catch (e) {
+        delete netUploads[msgId];
+        if (rec.aborted) return;                                  // the user cancelled
+        msg._tries = (msg._tries || 0) + 1;
+        const permanent = e.permanent || e.status === 413 || e.status === 401 && msg._tries > 2;
+        if (permanent || msg._tries >= 4) {
+            const c = getChat(chatId);
+            if (c) { c.messages = c.messages.filter(m => m.id !== msgId); saveData(); renderSidebar(); if (activeChatId === chatId) renderMessages('keep'); }
+            showToast(e.status === 413 ? 'That file is too large to send' : "Couldn't upload that file. Try again.");
+            return;
+        }
+        saveData();
+        setTimeout(() => { if (isActiveTab) netUploadMsg(chatId, msgId); }, 3000 * msg._tries);   // retry with a growing pause
+    }
+}
+function netCancelUpload(msgId) { const r = netUploads[msgId]; if (r) { r.aborted = true; if (r.xhr) r.xhr.abort(); delete netUploads[msgId]; } }
+
+// after a reload or reconnect: finish uploads that were interrupted
+function netResumeUploads() {
+    chats.forEach(c => { if (c.real) c.messages.forEach(m => { if (m.sender === 'me' && m.upload !== undefined && m.media && !netUploads[m.id]) netUploadMsg(c.id, m.id); }); });
+}

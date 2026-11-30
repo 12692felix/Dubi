@@ -148,7 +148,8 @@ function normalizeChat(c) {
     c.about = c.about || DEFAULT_ABOUT;
     c.disappearing = c.disappearing || 0;
     c.messages.forEach(m => {
-        delete m.upload; // an unfinished upload is treated as sent after a refresh
+        // an unfinished upload is treated as sent after a refresh (demo); real chats resume it (net.js)
+        if (!(NET.real && m.sender === 'me' && m.media && m.media.some(it => !it.mid))) delete m.upload;
         if (!Object.prototype.hasOwnProperty.call(STATUS_ORDER, m.status)) m.status = 'read';
     });
     if (!c.lastSeen) {

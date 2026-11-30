@@ -12,7 +12,7 @@ const MEDIA_DB = 'dubi_media';
 const MEDIA_STORE = 'blobs';
 const MAX_FILE_BYTES = 64 * 1024 * 1024;
 const IMG_MAX_SIDE = 1600;     // photos are shrunk to this before storing
-const THUMB_MAX_SIDE = 240;
+const THUMB_MAX_SIDE = NET.real ? 160 : 240;   // real chats send the thumbnail inside the message, so keep it small
 const ALBUM_VISIBLE = 4;       // an album shows 4 cells, the last says "+N"
 const MAX_POLL_OPTIONS = 12;
 const VOICE_BARS = 40;
@@ -49,6 +49,11 @@ async function putBlob(id, blob) {
 }
 
 async function getBlob(id) {
+    const local = await getBlobLocal(id);
+    return local || netFetchRemote(id);   // net.js: a file someone sent us that isn't downloaded yet
+}
+
+async function getBlobLocal(id) {
     if (memBlobs.has(id)) return memBlobs.get(id);
     const db = await mediaDb();
     if (!db) return null;
@@ -369,6 +374,7 @@ function cancelUpload(msgId) {
     const chat = getActiveChat();
     const msg = findMsg(chat, msgId);
     if (!msg || msg.upload === undefined) return;
+    netCancelUpload(msgId);
     chat.messages.splice(chat.messages.indexOf(msg), 1);
     saveData();
     renderMessages('keep');
@@ -403,7 +409,7 @@ async function sendPrepared(chatId, items, caption) {
     finishQueue(chat);
     queued.forEach(m => {
         const bytes = m._bytes; delete m._bytes;
-        startUpload(chatId, m.id, bytes);
+        if (NET.real) netUploadMsg(chatId, m.id); else startUpload(chatId, m.id, bytes);
     });
 }
 
@@ -510,7 +516,6 @@ function handleFiles(files) {
 
 // ---------- attach menu ----------
 function openAttachMenu() {
-    if (NET.real) { showToast('Attachments need the media server (a later phase)'); return; }
     const chat = getActiveChat();
     if (!chat || !canSendTo(chat)) return;
     showPopover({
@@ -520,7 +525,7 @@ function openAttachMenu() {
             { label: '🖼️ Photos & videos', action: () => $('fileInputMedia').click() },
             { label: '📷 Camera', action: openCamera },
             { label: '👤 Contact', action: openContactModal },
-            { label: '📊 Poll', action: openPollModal }
+            ...(NET.real ? [] : [{ label: '📊 Poll', action: openPollModal }])
         ]
     });
 }
@@ -577,7 +582,6 @@ function onSendOrMic() {
 }
 
 async function startRecording() {
-    if (NET.real) { showToast('Voice notes need the media server (a later phase)'); return; }
     const chat = getActiveChat();
     if (!chat || !canSendTo(chat) || rec.active) return;
     if (!navigator.mediaDevices || !window.MediaRecorder) { showToast('Voice notes are not supported in this browser'); return; }
@@ -851,7 +855,8 @@ function openContactModal() {
             { label: 'Cancel', kind: 'plain' },
             {
                 label: 'Send', kind: 'primary', onClick: () => {
-                    const msg = queueOutgoing(chat, { contact: { name: chosen, phone: fakePhone(chosen) } });
+                    const shared = chats.find(x => !isGroup(x) && x.name === chosen);
+                    const msg = queueOutgoing(chat, { contact: { name: chosen, phone: (NET.real && shared && shared.phone) || fakePhone(chosen) } });
                     finishQueue(chat);
                     dispatchMessage(chat.id, msg.id, { reply: true });
                 }

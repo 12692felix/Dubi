@@ -1,4 +1,4 @@
-# DUBI (Phase 11: real calls)
+# DUBI (media + real calls)
 
     cd server
     npm install
@@ -28,3 +28,6 @@ Browsers only allow camera/microphone on https:// or http://localhost.
 
 Other env: PORT, DUBI_DB (file or `memory`), DUBI_ACCESS_TTL, DUBI_RING_MS (45000),
 DUBI_DROP_GRACE_MS (15000), DUBI_FIXED_OTP (tests only), DUBI_CLIENT_DIR.
+
+Media: files are uploaded to the server (default `server/data/media/`, env `DUBI_MEDIA_DIR`), max 64 MB each.
+Only the sender and the people a message was sent to can download a file. Back up `server/data/` (db.json + media/).
