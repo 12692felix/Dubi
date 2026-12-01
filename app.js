@@ -1937,7 +1937,7 @@ function performDeleteChat(id) {
     chat.pinnedAt = null;
     chat.archived = false;
     chat.mutedUntil = null;
-    chat.hidden = true; // gone from the list, still findable as a contact
+    chat.hidden = true; 
     replyPending.delete(id);
     setTyping(id, false);
     if (id === activeChatId) closeChat();
