@@ -1,0 +1,44 @@
+# DUBI security notes
+
+## What is protected
+- **Message content, file contents, file names, captions, shared contacts and reply quotes** are
+  encrypted in the browser before sending. The server stores and relays only ciphertext
+  (verified by tests: the DB and media folder contain no plaintext; WebSocket frames never carry it).
+- Scheme: each device has an ECDH P-256 key pair (private key non-extractable, kept in IndexedDB, deleted on logout).
+  A random AES-256-GCM key encrypts each message; that key is wrapped separately for every device of the
+  recipient and of the sender (ECDH -> HKDF-SHA256 -> AES-GCM). Message id, sender and recipient are
+  authenticated, so ciphertext can't be replayed into another chat or under another id.
+- **Security code** (Contact info -> Encryption): 60 digits both people can compare. If a contact's keys change,
+  a notice appears in the chat and any earlier "verified" mark stops applying.
+- **Encrypted backup** (Settings): PBKDF2-SHA256 (600k iterations) + AES-GCM, `.dubibak` file. The only way a
+  new device can read old messages.
+- **Server hardening**: strict CSP (no inline scripts, no eval), nosniff, frame denial, no-referrer, permissions policy,
+  rate limits (OTP, API, number lookups), no account enumeration, refresh-token rotation with reuse detection
+  (a replayed old token revokes the session), WebSocket Origin check, server-enforced blocking (no delivery,
+  presence, typing or calls), media access limited to the people in the chat, received metadata validated client-side.
+
+## What is NOT protected (be honest with users)
+- This is an educational design, **not the Signal protocol**: no forward secrecy, no post-compromise recovery,
+  no per-message ratchet. A stolen device key reads that device's past and future messages.
+- Trust on first use: the server could hand out a fake key for a new contact. Only comparing the security code
+  detects that.
+- Metadata is visible to the server: who talks to whom, when, message sizes, online/last-seen, call signalling.
+  Call media is peer-to-peer WebRTC (DTLS-SRTP); a TURN relay sees only encrypted packets.
+- Data on the device itself (localStorage chat cache, auth tokens) is plaintext at rest. Use a device lock.
+  XSS would be the main client threat; the CSP is the safety net.
+- A device added later cannot read old messages unless a backup is restored. Adding a device changes the security code.
+- Groups, status, reactions, polls, edit/delete-for-everyone are still local-only for real accounts and not E2E.
+- OTP is printed to the server console (no SMS provider): real deployments need one, plus CAPTCHA/abuse controls.
+
+## Before going live
+1. Serve only over HTTPS and set `DUBI_HTTPS=1`; if behind a proxy set `DUBI_TRUST_PROXY=1`.
+2. Run a TURN server (see README) and keep `DUBI_REQUIRE_E2EE` at 1.
+3. Back up `server/data/`, keep it out of git, restrict file permissions.
+4. Replace the JSON store with a real database before more than a handful of users.
+5. Get an independent review before trusting this with anything sensitive.
+
+## Test checklist (all passing: 73 security checks, 69 call checks)
+CSP/headers; no inline execution (injected handlers and scripts blocked); XSS in names/messages/files;
+no plaintext on server; tamper/replay/forged-sender rejection; stranger key wraps and IDOR refused;
+multi-device and key-change flow; blocking; backup round trip and wrong passphrase; logout key deletion;
+refresh reuse; WS origin; rate limits; demo mode.

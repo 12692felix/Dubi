@@ -29,5 +29,10 @@ Browsers only allow camera/microphone on https:// or http://localhost.
 Other env: PORT, DUBI_DB (file or `memory`), DUBI_ACCESS_TTL, DUBI_RING_MS (45000),
 DUBI_DROP_GRACE_MS (15000), DUBI_FIXED_OTP (tests only), DUBI_CLIENT_DIR.
 
+Security env (see SECURITY.md): DUBI_REQUIRE_E2EE (default 1; 0 allows legacy plaintext),
+DUBI_HTTPS=1 (sends HSTS; use behind TLS), DUBI_TRUST_PROXY=1 (read client IP from X-Forwarded-For
+behind a reverse proxy), DUBI_AUTH_IP_MAX (30 OTP requests / 10 min / IP), DUBI_API_IP_MAX (1200/min/IP),
+DUBI_LOOKUP_MAX (60 phone lookups / hour / user).
+
 Media: files are uploaded to the server (default `server/data/media/`, env `DUBI_MEDIA_DIR`), max 64 MB each.
 Only the sender and the people a message was sent to can download a file. Back up `server/data/` (db.json + media/).

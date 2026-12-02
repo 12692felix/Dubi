@@ -1842,6 +1842,7 @@ function toggleBlock(id) {
     if (!chat) return;
     if (chat.blocked) {
         chat.blocked = false;
+        netPushBlocks();
         afterChatChange(chat);
         showToast(`${chat.name} unblocked`);
         return;
@@ -1863,6 +1864,7 @@ function doBlock(id) {
     const chat = getChat(id);
     if (!chat) return;
     chat.blocked = true;
+    netPushBlocks();
     replyPending.delete(id);
     onlineUntil[id] = 0;
     setTyping(id, false);
@@ -1937,7 +1939,7 @@ function performDeleteChat(id) {
     chat.pinnedAt = null;
     chat.archived = false;
     chat.mutedUntil = null;
-    chat.hidden = true; 
+    chat.hidden = true; // gone from the list, still findable as a contact
     replyPending.delete(id);
     setTyping(id, false);
     if (id === activeChatId) closeChat();
@@ -2709,6 +2711,13 @@ function setupChatManagement() {
 }
 
 document.addEventListener('DOMContentLoaded', () => {
+    // (no inline onclick="" attributes any more: the Content-Security-Policy forbids inline scripts)
+    document.querySelectorAll('[data-tab]').forEach(t => t.addEventListener('click', () => switchTab(t.dataset.tab)));
+    $('notifEnableLink').addEventListener('click', (e) => { e.preventDefault(); enableNotifications(); });
+    $('notifBannerClose').addEventListener('click', () => dismissNotifBanner());
+    $('scrollDown').addEventListener('click', () => scrollToBottom());
+    $('sendBtn').addEventListener('click', () => onSendOrMic());
+    $('useHereBtn').addEventListener('click', () => useHere());
     loadData();
     setupTabChannel();
     renderAll();

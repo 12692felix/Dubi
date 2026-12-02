@@ -39,9 +39,9 @@
                 <span class="banner-icon">🔕</span>
                 <div class="banner-text">
                     <strong>Message notifications are off.</strong>
-                    <span><a href="#" onclick="enableNotifications(); return false;">Turn on desktop notifications</a></span>
+                    <span><a href="#" id="notifEnableLink">Turn on desktop notifications</a></span>
                 </div>
-                <button class="banner-close" onclick="dismissNotifBanner()" aria-label="Dismiss">✕</button>
+                <button class="banner-close" id="notifBannerClose" aria-label="Dismiss">✕</button>
             </div>
 
             <!-- Search Bar -->
@@ -62,9 +62,9 @@
 
             <!-- TABS -->
             <div class="filters">
-                <span class="filter active" id="tab-chats" onclick="switchTab('chats')">Chats</span>
-                <span class="filter" id="tab-status" onclick="switchTab('status')">Status</span>
-                <span class="filter" id="tab-calls" onclick="switchTab('calls')">Calls</span>
+                <span class="filter active" id="tab-chats" data-tab="chats">Chats</span>
+                <span class="filter" id="tab-status" data-tab="status">Status</span>
+                <span class="filter" id="tab-calls" data-tab="calls">Calls</span>
             </div>
 
             <!-- 1. CHAT LIST (rendered by app.js from data) -->
@@ -158,7 +158,7 @@
                 </div>
 
                 <!-- Floating "jump to latest" button -->
-                <button class="scroll-down hidden" id="scrollDown" onclick="scrollToBottom()" aria-label="Scroll to latest message">
+                <button class="scroll-down hidden" id="scrollDown" aria-label="Scroll to latest message">
                     <span class="scroll-badge hidden" id="scrollBadge">0</span>
                     <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
                 </button>
@@ -172,7 +172,7 @@
                         <span class="attach-btn" id="attachBtn" role="button" aria-label="Attach">📎</span>
                         <span class="attach-btn" id="emojiBtn" role="button" aria-label="Emoji">😀</span>
                         <textarea id="messageInput" rows="1" placeholder="Type a message"></textarea>
-                        <button id="sendBtn" onclick="onSendOrMic()" class="send-btn" aria-label="Send">
+                        <button id="sendBtn" class="send-btn" aria-label="Send">
                             <svg viewBox="0 0 24 24" width="24" height="24" fill="white"><path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/></svg>
                         </button>
                     </div>
@@ -378,11 +378,12 @@
             <div class="empty-icon">🖥️</div>
             <h2>DUBI is open in another window</h2>
             <p>Click "Use here" to use DUBI in this window.</p>
-            <button class="primary-btn" onclick="useHere()">Use here</button>
+            <button class="primary-btn" id="useHereBtn">Use here</button>
         </div>
     </div>
 
     <script src="net.js"></script>
+    <script src="crypto.js"></script>
     <script src="media.js"></script>
     <script src="panels.js"></script>
     <script src="groups.js"></script>

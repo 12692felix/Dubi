@@ -458,9 +458,9 @@ button { font-family: inherit; }
     display: flex;
     flex-direction: column;
     background-color: var(--wallpaper-color, var(--bg-chat));
-    background-image: var(--wallpaper-image, url('https://user-images.githubusercontent.com/15075759/28719144-86dc0f70-73b1-11e7-911d-60d70fcded21.png'));
+    background-image: var(--wallpaper-image, radial-gradient(circle at 1px 1px, rgba(127,127,127,.12) 1px, transparent 0));
     background-repeat: repeat;
-    background-size: 400px;
+    background-size: 22px 22px;
 }
 
 /* Encryption Notice */
@@ -1511,3 +1511,9 @@ mark { background: #ffe082; color: inherit; border-radius: 2px; padding: 0 1px; 
 .call-remote.real video { display: block; }
 .call-remote.real span { display: none; }
 .call-self { object-fit: cover; transform: scaleX(-1); }
+
+/* ---------- Phase 12: security ---------- */
+.info-enc { display: block; width: 100%; text-align: left; background: none; border: none; cursor: pointer; color: inherit; font: inherit; }
+.info-enc:hover { background: var(--bg-hover); }
+.sec-code { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px 10px; margin: 14px 0; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 17px; font-weight: 600; text-align: center; letter-spacing: 1px; }
+.sec-note { font-size: 12px; color: var(--text-muted); }

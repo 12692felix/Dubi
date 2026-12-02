@@ -69,6 +69,7 @@ function netForceLogout() {
     location.reload();
 }
 async function netLogout() {   // called by logOut() in panels.js
+    if (NET.real) await e2eForget();
     if (NET.real && NET.auth) { try { await netApi('POST', '/api/auth/logout'); } catch (e) { /* offline: server session expires unused */ } }
     try { localStorage.removeItem(AUTH_KEY); localStorage.removeItem(MODE_KEY); localStorage.removeItem(netSeqKey()); } catch (e) { /* ignore */ }
     if (NET.ws) try { NET.ws.close(); } catch (e) { /* ignore */ }
@@ -101,7 +102,7 @@ function netBuildLogin() {
       </div>`;
     document.body.appendChild(o);
 
-    let phone = '', isNew = false;
+    let phone = '';
     const show = (id) => { ['lgPhone', 'lgOtp'].forEach(x => netEl(x).classList.toggle('hidden', x !== id)); };
     const phoneErr = netEl('lgPhoneErr'), otpErr = netEl('lgOtpErr');
 
@@ -117,9 +118,8 @@ function netBuildLogin() {
         try {
             phone = netEl('lgPhoneInput').value.trim();
             const d = await netApi('POST', '/api/auth/request-otp', { phone });
-            isNew = d.isNew;
             netEl('lgOtpSub').textContent = 'We sent a code to ' + phone + '. (Demo: it is printed in the server console.)';
-            netEl('lgNameInput').classList.toggle('hidden', !isNew);
+            netEl('lgNameInput').classList.add('hidden');
             netEl('lgCodeInput').value = ''; netEl('lgNameInput').value = '';
             show('lgOtp'); netEl('lgCodeInput').focus();
         } catch (e) {
@@ -143,6 +143,7 @@ function netBuildLogin() {
             } catch (e) { /* ignore */ }
             location.reload();
         } catch (e) {
+            if (e.message === 'name_required') { netEl('lgNameInput').classList.remove('hidden'); netEl('lgNameInput').focus(); }
             otpErr.textContent = ({ wrong: 'That code is not right.', expired: 'The code expired. Go back and request a new one.', too_many_attempts: 'Too many attempts. Request a new code.',
                 name_required: 'Enter your name to create your account.' })[e.message] || 'Could not verify. Try again.';
             btn.disabled = false;
@@ -201,24 +202,65 @@ function netApplyPresence(p) {
 }
 
 // merge /api/sync into local chats
+// Turns a server message (encrypted envelope, or legacy plaintext) into {text, media, contact, reply}.
+async function netOpen(d) {
+    if (!d.enc) return { text: d.text || '', media: d.media, contact: d.contact, reply: d.reply };
+    for (let i = 0; i < 100 && !E2E.ready; i++) await new Promise(r => setTimeout(r, 100));   // the socket can push messages before our key is loaded
+    const body = await e2eDecrypt(d);
+    if (!body) return { text: '🔒 This message could not be decrypted.', undecryptable: true };
+    return netCleanBody(body);
+}
+
+// The server can't see inside an envelope, so the RECEIVING client validates everything a sender controls.
+const NET_KINDS = ['image', 'video', 'audio', 'doc'];
+function netCleanBody(b) {
+    const str = (v, n) => typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, n) : '';
+    const num = (v, lo, hi) => (typeof v === 'number' && isFinite(v)) ? Math.min(hi, Math.max(lo, v)) : undefined;
+    const out = { text: str(b && b.t, 8000) };
+    if (b && Array.isArray(b.media) && b.media.length && b.media.length <= 30) {
+        const items = [];
+        for (const m of b.media) {
+            if (!m || typeof m.mid !== 'string' || !/^[A-Za-z0-9_-]{6,64}$/.test(m.mid) || !NET_KINDS.includes(m.kind)) { items.length = 0; break; }
+            const it = { mid: m.mid, kind: m.kind, name: str(m.name, 120) || 'file', size: num(m.size, 0, 1e10) || 0 };
+            const mm = String(m.mime || '').toLowerCase();
+            const okMime = /^[a-z0-9][a-z0-9.+-]{0,60}\/[a-z0-9][a-z0-9.+-]{0,100}$/.test(mm) && !/html|xml|svg|javascript|ecmascript/.test(mm) && (m.kind === 'doc' || mm.startsWith(m.kind + '/'));
+            it.mime = okMime ? mm : 'application/octet-stream';
+            if (typeof m.key === 'string' && /^[A-Za-z0-9+\/=_-]{20,64}$/.test(m.key)) it.key = m.key;
+            if (typeof m.iv === 'string' && /^[A-Za-z0-9+\/=_-]{8,32}$/.test(m.iv)) it.iv = m.iv;
+            const w = num(m.w, 0, 20000), h = num(m.h, 0, 20000), du = num(m.duration, 0, 86400);
+            if (w) it.w = Math.round(w); if (h) it.h = Math.round(h); if (du !== undefined) it.duration = du;
+            if (Array.isArray(m.peaks)) it.peaks = m.peaks.slice(0, 64).map(x => Math.round(100 * (num(x, 0, 1) || 0)) / 100);
+            if (typeof m.thumb === 'string' && m.thumb.length <= 24000 && /^data:image\/jpeg;base64,[A-Za-z0-9+\/=]+$/.test(m.thumb)) it.thumb = m.thumb;
+            items.push(it);
+        }
+        if (items.length) out.media = items;
+    }
+    if (b && b.contact && typeof b.contact === 'object') { const name = str(b.contact.name, 40); if (name) out.contact = { name, phone: str(b.contact.phone, 24) }; }
+    if (b && b.reply && typeof b.reply === 'object' && typeof b.reply.id === 'string') out.reply = { id: b.reply.id.slice(0, 64), text: str(b.reply.text, 200) };
+    return out;
+}
+
 async function netSync() {
     const d = await netApi('GET', '/api/sync');
     const me = NET.auth.user.id, since = netGetSeq();
     let maxSeq = since, changed = false;
     d.peers.forEach(p => { netEnsureChat(p.user); });
-    d.messages.forEach(m => {
+    for (const m of d.messages) {
         maxSeq = Math.max(maxSeq, m.seq || 0);
         const mine = m.from === me, peerId = mine ? m.to : m.from;
-        const chat = getChat(peerId); if (!chat) return;
+        const chat = getChat(peerId); if (!chat) continue;
         const local = findMsg(chat, m.id);
-        if (local) { if (mine) setMessageStatus(chat.id, m.id, m.status); return; }
-        if ((m.seq || 0) <= since) return;                 // already seen on this device (maybe deleted since)
-        if (!mine && m.status === 'sent') return;          // the socket will push it
-        const msg = Object.assign({ id: m.id, text: m.text, sender: mine ? 'me' : 'them', timestamp: m.ts, status: mine ? m.status : 'read' }, netIncomingExtra(chat, m));
+        if (local) { if (mine) setMessageStatus(chat.id, m.id, m.status); continue; }
+        if ((m.seq || 0) <= since) continue;                 // already seen on this device (maybe deleted since)
+        if (!mine && m.status === 'sent') continue;          // the socket will push it
+        const o = await netOpen(m);
+        if (mine && o.undecryptable) continue;
+        const msg = Object.assign({ id: m.id, text: o.text, sender: mine ? 'me' : 'them', timestamp: m.ts, status: mine ? m.status : 'read' }, netIncomingExtra(chat, o));
+        if (o.undecryptable) msg.undecryptable = true;
         chat.messages.push(msg); changed = true;
         chat.hidden = false; touchChat(chat, m.ts);
         if (!mine && m.status !== 'read') { chat.unread += 1; netSend2({ t: 'delivered', id: m.id }); }
-    });
+    }
     netSetSeq(maxSeq);
     chats.forEach(c => { if (c.real) c.messages.sort((a, b) => a.timestamp - b.timestamp); });
     d.peers.forEach(p => netApplyPresence(p.presence));
@@ -276,7 +318,11 @@ function netOnMessage(d) {
             wsConnecting = false; wsRetry = 0; NET.ready = true;
             NET.auth.user = d.user; netStoreAuth();
             netUpdateBanner();
-            netSync().then(() => { netResumeUploads(); flushPending(); }).catch(() => {});
+            (async () => {
+                try { await e2eInit(); } catch (e) { console.warn('encryption setup failed', e); showToast('Encryption could not start: ' + e.message); }
+                try { netPushBlocks(); await netSync(); } catch (e) { console.warn('sync failed', e); }
+                netResumeUploads(); flushPending();
+            })();
             break;
         case 'ack': {
             const cid = wsChatOf[d.id] || netFindChatOfMsg(d.id);
@@ -289,7 +335,7 @@ function netOnMessage(d) {
             if (cid) setMessageStatus(cid, d.id, d.status);
             break;
         }
-        case 'msg': netIncoming(d); break;
+        case 'msg': netInQueue = netInQueue.then(() => netIncoming(d)).catch(e => console.warn('incoming failed', e)); break;
         case 'typing': {
             if (!getChat(d.from)) break;
             setTyping(d.from, d.on);
@@ -300,6 +346,15 @@ function netOnMessage(d) {
         case 'presence': netApplyPresence(d); break;
         case 'call': rtcOnEvent(d); break;
         case 'error': {
+            if (d.id && d.code === 'devices_changed') {   // a device was added/removed: refresh key lists and wrap again (once)
+                const cid = netFindChatOfMsg(d.id), chat = cid && getChat(cid), msg = chat && findMsg(chat, d.id);
+                if (msg && (netSendTries[d.id] = (netSendTries[d.id] || 0) + 1) <= 2) {
+                    E2E.peers.clear();
+                    netSend(chat, msg);
+                }
+                break;
+            }
+            if (d.id && d.code === 'e2ee_required') { showToast('Encryption is required: reload the app'); break; }
             if (d.id && d.code === 'bad_message') {   // the server will never accept this one: don't retry forever
                 const cid = netFindChatOfMsg(d.id), chat = cid && getChat(cid);
                 if (chat) { chat.messages = chat.messages.filter(m => m.id !== d.id); saveData(); renderSidebar(); if (activeChatId === cid) renderMessages('keep'); showToast('That message could not be sent'); }
@@ -309,18 +364,21 @@ function netOnMessage(d) {
     }
 }
 const netTypingTimers = {};
+let netInQueue = Promise.resolve();   // decrypting is async: handle messages strictly in arrival order
 
 function netFindChatOfMsg(id) {
     for (const c of chats) if (c.real && c.messages.some(m => m.id === id)) return c.id;
     return null;
 }
 
-function netIncoming(d) {
+async function netIncoming(d) {
     netSetSeq(d.seq || 0);
     if (d.mine) {      // sent from my other device
         const chat = netEnsureChat(d.toUser);
         if (findMsg(chat, d.id)) return;
-        chat.messages.push(Object.assign({ id: d.id, text: d.text, sender: 'me', timestamp: d.ts, status: 'sent' }, netIncomingExtra(chat, d)));
+        const o = await netOpen(d);
+        if (o.undecryptable) return;
+        chat.messages.push(Object.assign({ id: d.id, text: o.text, sender: 'me', timestamp: d.ts, status: 'sent' }, netIncomingExtra(chat, o)));
         chat.hidden = false; touchChat(chat, d.ts); saveData(); renderSidebar();
         if (activeChatId === chat.id) renderMessages('bottom');
         return;
@@ -328,18 +386,28 @@ function netIncoming(d) {
     const chat = netEnsureChat(d.fromUser);
     if (findMsg(chat, d.id)) { netSend2({ t: 'delivered', id: d.id }); return; }   // duplicate push
     if (chat.blocked) { netSend2({ t: 'delivered', id: d.id }); return; }
-    const extra = netIncomingExtra(chat, d);
-    receiveMessage(chat.id, d.text || '', Object.assign({ id: d.id, timestamp: d.ts }, extra));
+    const o = await netOpen(d);
+    const extra = netIncomingExtra(chat, o);
+    if (o.undecryptable) extra.undecryptable = true;
+    receiveMessage(chat.id, o.text, Object.assign({ id: d.id, timestamp: d.ts }, extra));
     (extra.media || []).filter(it => it.size <= AUTO_DOWNLOAD_BYTES).forEach(it => netFetchRemote(it.id, true));
     netSend2({ t: 'delivered', id: d.id });
     if (isViewing(chat.id)) netSend2({ t: 'read', with: chat.id });
 }
 
 // ---------- hooks used by app.js ----------
-function netSend(chat, msg) {
+const netSendTries = {};
+async function netSend(chat, msg) {
     if (!NET.ready) return;                    // flushPending() retries after reconnect
+    if (!E2E.ready) { if (!netSend.warned) { netSend.warned = true; showToast(E2E.unavailable ? 'Encryption needs https:// or localhost' : 'Setting up encryption… your message will send in a moment'); } return; }
     wsChatOf[msg.id] = chat.id;
-    netSend2(Object.assign({ t: 'send', id: msg.id, to: chat.id, text: msg.text || '', ts: msg.timestamp }, netExtraFields(msg)));
+    try {
+        const env = await e2eEncrypt(chat.id, msg.id, netBody(msg));
+        netSend2({ t: 'send', id: msg.id, to: chat.id, ts: msg.timestamp, enc: env, mids: (msg.media || []).map(m => m.mid).filter(Boolean) });
+    } catch (e) {
+        if (e.message === 'peer_has_no_keys') showToast(`${chat.name} can't receive encrypted messages yet. They need to open DUBI once.`);
+        else console.warn('encrypt failed', e);
+    }
 }
 function netChatViewed(chat) {
     if (NET.real && NET.ready && chat && chat.real && isLookingAtApp()) netSend2({ t: 'read', with: chat.id });
@@ -411,16 +479,15 @@ const netUploads = {};            // msgId -> {xhr, aborted}
 const netMediaIndex = new Map();  // local blob id -> media item (for on-demand download)
 const netDownloads = new Map();   // local blob id -> in-flight promise
 
-// what a message carries besides its text
-function netExtraFields(msg) {
-    const f = {};
+// everything the server must NOT see goes into the encrypted body: text, file keys, names, thumbnails, contact, quote
+function netBody(msg) {
+    const b = { t: msg.text || '' };
     if (msg.media && msg.media.length) {
-        f.media = msg.media.map(m => ({ mid: m.mid, kind: m.kind, name: m.name, w: m.w, h: m.h, duration: m.duration, peaks: m.peaks,
-            thumb: m.thumb && m.thumb.length <= 19000 ? m.thumb : undefined }));
+        b.media = msg.media.map(m => ({ mid: m.mid, key: m.key, iv: m.iv, kind: m.kind, name: m.name, mime: m.mime, size: m.size, w: m.w, h: m.h, duration: m.duration, peaks: m.peaks, thumb: m.thumb }));
     }
-    if (msg.contact) f.contact = { name: msg.contact.name, phone: msg.contact.phone };
-    if (msg.replyTo && !String(msg.replyTo.id).startsWith('status:')) f.reply = { id: msg.replyTo.id, text: msg.replyTo.text };
-    return f;
+    if (msg.contact) b.contact = { name: msg.contact.name, phone: msg.contact.phone };
+    if (msg.replyTo && !String(msg.replyTo.id).startsWith('status:')) b.reply = { id: msg.replyTo.id, text: String(msg.replyTo.text || '').slice(0, 200) };
+    return b;
 }
 
 // server message -> extra fields for the local message object
@@ -428,7 +495,7 @@ function netIncomingExtra(chat, d) {
     const x = {};
     if (d.media && d.media.length) {
         x.media = d.media.map(m => {
-            const it = { id: 'r_' + m.mid, mid: m.mid, kind: m.kind, name: m.name, mime: m.mime, size: m.size, w: m.w, h: m.h, duration: m.duration, thumb: m.thumb, peaks: m.peaks };
+            const it = { id: 'r_' + m.mid, mid: m.mid, key: m.key, iv: m.iv, kind: m.kind, name: m.name, mime: m.mime, size: m.size, w: m.w, h: m.h, duration: m.duration, thumb: m.thumb, peaks: m.peaks };
             netMediaIndex.set(it.id, it);
             return it;
         });
@@ -469,7 +536,9 @@ function netFetchRemote(id, quiet) {
                 const r = await fetch('/api/media/' + encodeURIComponent(it.mid), { headers: { Authorization: 'Bearer ' + await netFreshToken() } });
                 if (r.status === 401 && attempt === 0) { await netRefresh(); continue; }
                 if (!r.ok) return null;
-                const blob = new Blob([await r.arrayBuffer()], { type: netSafeMime(it) });
+                let buf = await r.arrayBuffer();
+                if (it.key) buf = await e2eDecryptFile(buf, it.key, it.iv);       // files are encrypted on the sender's device
+                const blob = new Blob([buf], { type: netSafeMime(it) });
                 await putBlob(id, blob);
                 return blob;
             } catch (e) { if (attempt) return null; }
@@ -520,7 +589,9 @@ async function netUploadMsg(chatId, msgId) {
         for (const it of todo) {
             const blob = await getBlob(it.id);
             if (!blob) throw Object.assign(new Error('missing_file'), { permanent: true });
-            it.mid = await netUploadBlob(blob, msgId, (f) => {
+            const sealed = await e2eEncryptFile(blob);                    // the server only ever stores ciphertext
+            it.key = sealed.key; it.iv = sealed.iv;
+            it.mid = await netUploadBlob(sealed.cipher, msgId, (f) => {
                 msg.upload = Math.min(0.97, (done + f * (it.size || 1)) / total);
                 netPaintUpload(msgId, msg.upload);
             });
@@ -555,4 +626,10 @@ function netCancelUpload(msgId) { const r = netUploads[msgId]; if (r) { r.aborte
 // after a reload or reconnect: finish uploads that were interrupted
 function netResumeUploads() {
     chats.forEach(c => { if (c.real) c.messages.forEach(m => { if (m.sender === 'me' && m.upload !== undefined && m.media && !netUploads[m.id]) netUploadMsg(c.id, m.id); }); });
+}
+
+// server-side blocking: tell the server who I blocked so it stops delivery, presence, typing and calls itself
+function netPushBlocks() {
+    if (!NET.real) return;
+    netApi('PUT', '/api/blocks', { ids: chats.filter(c => c.real && c.blocked).map(c => c.id) }).catch(() => {});
 }

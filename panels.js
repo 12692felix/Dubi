@@ -310,6 +310,8 @@ function openSettings() {
         body.appendChild(rowItem('🔒', 'Privacy', 'Last seen, read receipts, blocked contacts', openPrivacySettings));
         if (NET.real) body.appendChild(rowItem('🖥️', 'Linked devices', 'See where you\'re logged in, log out other devices', netOpenDevices));
         body.appendChild(rowItem('💬', 'Chats', 'Theme, wallpaper, font size, Enter key', openChatSettings));
+        body.appendChild(rowItem('💾', 'Back up chats', 'Save an encrypted copy of your chats', openBackupExport));
+        body.appendChild(rowItem('📥', 'Restore chats', 'Load an encrypted backup file', openBackupRestore));
         body.appendChild(rowItem('🔔', 'Notifications', 'Sounds, desktop alerts, previews', openNotificationSettings));
         body.appendChild(rowItem('⌨️', 'Keyboard shortcuts', '', openShortcuts));
         body.appendChild(rowItem('❓', 'Help', 'About DUBI', openHelp));
@@ -470,6 +472,12 @@ function refreshInfoDrawer() {
     body.appendChild(hero);
 
     body.appendChild(el('div', 'info-section', `<div class="sp-sub">About</div><div>${escapeHtml(chat.about || DEFAULT_ABOUT)}</div>`));
+    if (chat.real) {
+        const enc = el('button', 'info-section info-enc', '<div class="sp-sub">🔒 Encryption</div><div>Messages and files are end-to-end encrypted. Tap to verify the security code.</div>');
+        enc.type = 'button';
+        enc.addEventListener('click', () => openSecurityCode(chat));
+        body.appendChild(enc);
+    }
     }
 
     // Media, links and docs
@@ -559,4 +567,108 @@ function setupPanels() {
     $('spBack').addEventListener('click', sidePanelBack);
     $('infoClose').addEventListener('click', closeInfoDrawer);
     $('chatHeaderInfo').addEventListener('click', openInfoDrawer);
+}
+
+
+// =============================================
+// Phase 12: security code + encrypted backup
+// =============================================
+async function openSecurityCode(chat) {
+    if (!NET.real || E2E.unavailable) { showToast('Encryption is not available here'); return; }
+    let groups;
+    try { groups = await e2eSafetyNumber(chat.id); } catch (e) { showToast("Couldn't load the security code. Check your connection."); return; }
+    const code = groups.join(' ');
+    const verified = e2eIsVerified(chat.id, code);
+    const body = document.createElement('div');
+    body.innerHTML = `<p class="modal-text">To check that messages with <b>${escapeHtml(chat.name)}</b> are end-to-end encrypted, compare this code with the one on their screen, in person or over a call. If both match, nobody is in the middle.</p>` +
+        `<div class="sec-code">${groups.map(g => `<span>${g}</span>`).join('')}</div>` +
+        `<p class="modal-text sec-state">${verified ? '✅ You marked this code as verified.' : 'Not verified yet.'}</p>` +
+        '<p class="modal-text sec-note">DUBI uses a simplified, educational encryption scheme. The code changes when either of you adds or removes a device.</p>';
+    openModal({
+        title: 'Verify security code', body,
+        buttons: [{ label: 'Close', kind: 'plain' },
+            { label: verified ? 'Remove verification' : 'Mark as verified', kind: 'primary', onClick: () => { e2eSetVerified(chat.id, code, !verified); showToast(verified ? 'Verification removed' : 'Marked as verified'); } }]
+    });
+}
+
+function downloadTextFile(name, text) {
+    const url = URL.createObjectURL(new Blob([text], { type: 'application/octet-stream' }));
+    const a = document.createElement('a');
+    a.href = url; a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+
+function openBackupExport(errorText) {
+    if (E2E.unavailable && !window.crypto.subtle) { showToast('Backups need https:// or localhost'); return; }
+    const body = document.createElement('div');
+    body.className = 'poll-form';
+    body.innerHTML = '<p class="modal-text">Your chats are encrypted with a passphrase before they are saved. <b>If you forget it, the backup cannot be opened.</b> Files are re-downloaded from the server when needed (demo-mode photos are not included).</p>' +
+        '<label class="field-label">Passphrase (at least 8 characters)</label><input type="password" class="field" id="bkPass" autocomplete="new-password">' +
+        '<label class="field-label">Repeat passphrase</label><input type="password" class="field" id="bkPass2" autocomplete="new-password">' +
+        `<div class="form-error">${typeof errorText === 'string' ? escapeHtml(errorText) : ''}</div>`;
+    openModal({
+        title: 'Back up chats', body,
+        buttons: [{ label: 'Cancel', kind: 'plain' }, { label: 'Create backup', kind: 'primary', onClick: async () => {
+            const p1 = body.querySelector('#bkPass').value, p2 = body.querySelector('#bkPass2').value;
+            if (p1.length < 8) return openBackupExport('Use at least 8 characters.');
+            if (p1 !== p2) return openBackupExport('The passphrases do not match.');
+            showToast('Encrypting backup…');
+            const data = { mode: NET.real ? 'real' : 'demo', account: NET.real ? NET.auth.user.id : null, exportedAt: Date.now(),
+                chats: JSON.parse(JSON.stringify(chats.filter(c => NET.real ? c.real : true))) };
+            const text = await e2eBackupEncrypt(data, p1);
+            downloadTextFile(`dubi-backup-${new Date().toISOString().slice(0, 10)}.dubibak`, text);
+            showToast('Backup saved');
+        } }]
+    });
+    body.querySelector('#bkPass').focus();
+}
+
+function openBackupRestore() {
+    const input = document.createElement('input');
+    input.type = 'file'; input.accept = '.dubibak,application/octet-stream';
+    input.addEventListener('change', async () => {
+        const file = input.files && input.files[0];
+        if (!file) return;
+        if (file.size > 200 * 1024 * 1024) { showToast('That file is too large to be a DUBI backup'); return; }
+        askBackupPassphrase(await file.text());
+    });
+    input.click();
+}
+
+function askBackupPassphrase(text, errorText) {
+    const body = document.createElement('div');
+    body.className = 'poll-form';
+    body.innerHTML = '<label class="field-label">Backup passphrase</label><input type="password" class="field" id="bkRestorePass" autocomplete="off">' +
+        `<div class="form-error">${errorText ? escapeHtml(errorText) : ''}</div>`;
+    openModal({
+        title: 'Restore chats', body,
+        buttons: [{ label: 'Cancel', kind: 'plain' }, { label: 'Restore', kind: 'primary', onClick: async () => {
+            try {
+                showToast('Decrypting…');
+                restoreBackup(await e2eBackupDecrypt(text, body.querySelector('#bkRestorePass').value));
+            } catch (e) {
+                askBackupPassphrase(text, e.message === 'not_a_backup' ? 'This is not a DUBI backup file.' : 'Wrong passphrase.');
+            }
+        } }]
+    });
+    body.querySelector('#bkRestorePass').focus();
+}
+
+// merge a decrypted backup into the current chats (never deletes anything; skips messages that already exist)
+function restoreBackup(data) {
+    if (!data || !Array.isArray(data.chats) || data.mode !== (NET.real ? 'real' : 'demo')) { showToast(`That backup is for ${data && data.mode === 'real' ? 'a real account' : 'demo mode'}. Switch modes to restore it.`); return; }
+    if (NET.real && data.account !== NET.auth.user.id) { showToast('That backup belongs to a different account'); return; }
+    let added = 0, touched = 0;
+    data.chats.forEach(bc => {
+        if (!bc || typeof bc.id !== 'string' || !Array.isArray(bc.messages)) return;
+        let c = getChat(bc.id);
+        if (!c) { c = normalizeChat(Object.assign({}, bc, { messages: [] })); c.hidden = false; chats.push(c); }
+        const have = new Set(c.messages.map(m => m.id));
+        const fresh = bc.messages.filter(m => m && m.id && !have.has(m.id));
+        if (fresh.length) { fresh.forEach(m => { delete m.upload; c.messages.push(m); }); c.messages.sort((a, b) => a.timestamp - b.timestamp); touchChat(c, c.messages[c.messages.length - 1].timestamp); touched++; added += fresh.length; }
+    });
+    saveData(); renderSidebar();
+    if (activeChatId) renderMessages('keep');
+    showToast(added ? `Restored ${added} message${added === 1 ? '' : 's'} in ${touched} chat${touched === 1 ? '' : 's'}` : 'Nothing new to restore');
 }

@@ -18,6 +18,12 @@ const CLIENT_DIR = (() => {
 const DB_FILE = process.env.DUBI_DB === 'memory' ? null : (process.env.DUBI_DB || path.join(__dirname, 'data', 'db.json'));
 const ACCESS_TTL = +process.env.DUBI_ACCESS_TTL || 15 * 60;       // seconds
 const MAX_TEXT = 4096;
+const REQUIRE_E2EE = process.env.DUBI_REQUIRE_E2EE !== '0';      // refuse plaintext messages (on by default)
+const TRUST_PROXY = process.env.DUBI_TRUST_PROXY === '1';        // read the client IP from X-Forwarded-For (only behind your own proxy!)
+const HTTPS = process.env.DUBI_HTTPS === '1';                    // send HSTS (when TLS is terminated in front of this server)
+const AUTH_IP_MAX = +process.env.DUBI_AUTH_IP_MAX || 30;         // OTP requests / verifications per IP per 10 min
+const API_IP_MAX = +process.env.DUBI_API_IP_MAX || 1200;         // all REST calls per IP per minute
+const LOOKUP_MAX = +process.env.DUBI_LOOKUP_MAX || 60;           // phone / key lookups per user per hour (stops number harvesting)
 const MAX_MEDIA_BYTES = 64 * 1024 * 1024;
 const MEDIA_DIR = path.resolve(process.env.DUBI_MEDIA_DIR || path.join(__dirname, 'data', 'media'));
 fs.mkdirSync(MEDIA_DIR, { recursive: true });
@@ -65,6 +71,7 @@ function authToken(token) {
 }
 function issueTokens(user, session) {
     const refresh = session.id + '.' + A.newId(24);
+    session.prevRefreshHash = session.refreshHash; session.rotatedAt = Date.now();   // remembered to spot a stolen, replayed token
     session.refreshHash = A.sha256(refresh);
     session.lastUsed = Date.now();
     store.save();
@@ -74,6 +81,43 @@ function issueTokens(user, session) {
         expiresIn: ACCESS_TTL
     };
 }
+// ---------- hardening ----------
+function clientIp(req) {
+    if (TRUST_PROXY) { const x = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim(); if (x) return x; }
+    return req.socket.remoteAddress || '?';
+}
+const buckets = new Map();
+function limit(key, max, ms) {
+    const now = Date.now(); let b = buckets.get(key);
+    if (!b || b.reset < now) { b = { n: 0, reset: now + ms }; buckets.set(key, b); }
+    return ++b.n <= max;
+}
+setInterval(() => { const now = Date.now(); buckets.forEach((b, k) => { if (b.reset < now) buckets.delete(k); }); }, 60000).unref();
+
+function securityHeaders(req, res) {
+    const host = /^[\w.:\[\]-]{1,100}$/.test(req.headers.host || '') ? req.headers.host : 'localhost';
+    res.setHeader('Content-Security-Policy', [
+        "default-src 'none'",
+        "script-src 'self'",                                   // no inline scripts, no eval: injected markup cannot run code
+        "style-src-elem 'self' https://fonts.googleapis.com",
+        "style-src-attr 'unsafe-inline'",                      // style="" attributes only (no <style> injection)
+        "font-src https://fonts.gstatic.com",
+        "img-src 'self' data: blob:",
+        "media-src 'self' blob: data:",
+        `connect-src 'self' ws://${host} wss://${host}`,
+        "object-src 'none'", "base-uri 'none'", "form-action 'self'", "frame-ancestors 'none'", "manifest-src 'self'", "worker-src 'self'"
+    ].join('; '));
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Permissions-Policy', 'camera=(self), microphone=(self), display-capture=(self), geolocation=(), payment=(), usb=()');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+    if (HTTPS) res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+}
+const isBlocked = (blockerId, otherId) => { const u = db.users[blockerId]; return !!(u && Array.isArray(u.blocked) && u.blocked.includes(otherId)); };
+const eitherBlocked = (a, b) => isBlocked(a, b) || isBlocked(b, a);
+
 function clean(s, max) { return typeof s === 'string' ? s.replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, max) : ''; }
 
 // ---------- messaging ----------
@@ -82,14 +126,31 @@ function sendTo(userId, obj, except) {
     const s = JSON.stringify(obj);
     set.forEach(ws => { if (ws !== except && ws.readyState === 1) ws.send(s); });
 }
-function msgPayload(m) {
-    return { t: 'msg', id: m.id, seq: m.seq, from: m.from, fromUser: publicUser(db.users[m.from]), text: m.text, ts: m.ts, media: m.media, contact: m.contact, reply: m.reply };
+// A message as one particular device may see it. Encrypted messages carry only the key wrap meant for that device.
+function msgPayload(m, sid) {
+    const base = { t: 'msg', id: m.id, seq: m.seq, from: m.from, to: m.to, fromUser: publicUser(db.users[m.from]), ts: m.ts };
+    if (m.enc) {
+        const w = m.enc.keys[sid];
+        if (!w) return null;                            // this device can't read it
+        return Object.assign(base, { enc: { v: 1, from: m.enc.from, iv: m.enc.iv, ct: m.enc.ct, keys: { [sid]: w } } });
+    }
+    return Object.assign(base, { text: m.text, media: m.media, contact: m.contact, reply: m.reply });   // legacy plaintext messages
+}
+function sendMsgTo(userId, m, extra, exceptWs) {
+    const set = sockets.get(userId); if (!set) return;
+    set.forEach(ws => {
+        if (ws === exceptWs || ws.readyState !== 1) return;
+        const p = msgPayload(m, ws.sessionId); if (p) ws.send(JSON.stringify(Object.assign(p, extra || {})));
+    });
 }
 // status as the sender is allowed to see it
 function visibleStatus(m) { return (m.status === 'read' && !m.receipt) ? 'delivered' : m.status; }
 
-function deliverPending(userId) {
-    Object.values(db.messages).forEach(m => { if (m.to === userId && m.status === 'sent') sendTo(userId, msgPayload(m)); });
+function deliverPending(userId, ws) {
+    Object.values(db.messages).forEach(m => {
+        if (m.to !== userId || m.status !== 'sent' || m.blocked) return;
+        const p = msgPayload(m, ws.sessionId); if (p && ws.readyState === 1) ws.send(JSON.stringify(p));
+    });
 }
 function peersOf(userId) {
     const set = new Set();
@@ -97,7 +158,7 @@ function peersOf(userId) {
     return set;
 }
 function presenceFor(viewer, subject) {
-    const hidden = viewer.privacy.lastSeen === 'nobody' || subject.privacy.lastSeen === 'nobody';
+    const hidden = viewer.privacy.lastSeen === 'nobody' || subject.privacy.lastSeen === 'nobody' || eitherBlocked(viewer.id, subject.id);
     return { t: 'presence', user: subject.id, online: hidden ? false : isOnline(subject.id), lastSeen: hidden ? null : (subject.lastSeen || null), hidden };
 }
 function broadcastPresence(user) {
@@ -136,32 +197,76 @@ function sanitizeReply(r) {
     return { id: r.id.slice(0, 64), text: clean(typeof r.text === 'string' ? r.text : '', 200) };
 }
 
+const B64 = /^[A-Za-z0-9+\/_=-]+$/;
+// The server cannot read an envelope, but it still checks its SHAPE and that it was wrapped for every current device of both people.
+function checkEnvelope(env, me, to, sid) {
+    if (!env || typeof env !== 'object' || env.v !== 1 || env.from !== sid) return { error: 'bad_message' };
+    if (typeof env.iv !== 'string' || env.iv.length > 40 || !B64.test(env.iv)) return { error: 'bad_message' };
+    if (typeof env.ct !== 'string' || env.ct.length < 16 || env.ct.length > 480000 || !B64.test(env.ct)) return { error: 'bad_message' };
+    if (!env.keys || typeof env.keys !== 'object') return { error: 'bad_message' };
+    const ids = Object.keys(env.keys);
+    if (!ids.length || ids.length > 64) return { error: 'bad_message' };
+    const keys = {};
+    for (const dev of ids) {
+        const sess = db.sessions[dev], w = env.keys[dev];
+        if (!sess || (sess.userId !== me && sess.userId !== to)) return { error: 'bad_message' };   // wraps for strangers are refused
+        if (!w || typeof w.iv !== 'string' || typeof w.w !== 'string' || w.iv.length > 40 || w.w.length > 200 || !B64.test(w.iv) || !B64.test(w.w)) return { error: 'bad_message' };
+        keys[dev] = { iv: w.iv, w: w.w };
+    }
+    // every device that has a key must be able to read it (otherwise a device would silently miss messages): the sender refreshes its device list and retries
+    const missing = Object.values(db.sessions).some(x => x.pub && x.id !== sid && (x.userId === to || x.userId === me) && !keys[x.id]);
+    if (missing) return { error: 'devices_changed' };
+    return { enc: { v: 1, from: sid, iv: env.iv, ct: env.ct, keys } };
+}
+
 function handleSend(ws, d) {
     const me = ws.user;
-    const id = clean(d.id, 64), to = d.to, text = typeof d.text === 'string' ? d.text.slice(0, MAX_TEXT) : '';
-    const bad = () => ws.send(JSON.stringify({ t: 'error', id, code: 'bad_message' }));
+    const id = clean(d.id, 64), to = d.to;
+    const fail = (code) => ws.send(JSON.stringify({ t: 'error', id, code: code || 'bad_message' }));
+    if (!id || !db.users[to] || to === me.id) return fail();
     let m = db.messages[id];
-    if (!id || !db.users[to] || to === me.id) return bad();
     if (m) {                                            // idempotent resend
-        if (m.from !== me.id) return ws.send(JSON.stringify({ t: 'error', id, code: 'id_taken' }));
+        if (m.from !== me.id) return fail('id_taken');
         return ws.send(JSON.stringify({ t: 'ack', id, status: visibleStatus(m) === 'pending' ? 'sent' : visibleStatus(m) }));
     }
-    const media = d.media ? sanitizeMedia(d.media, me.id) : null, contact = sanitizeContact(d.contact), reply = sanitizeReply(d.reply);
-    if (d.media && !media) return bad();
-    if (!text.trim() && !media && !contact) return bad();
     const ts = Math.min(Math.max(+d.ts || Date.now(), Date.now() - 86400000), Date.now() + 60000);
-    m = db.messages[id] = { id, seq: (db.seq = (db.seq || 0) + 1), from: me.id, to, text, ts, status: 'sent', receipt: false };
-    if (media) { m.media = media; media.forEach(x => { const r = db.media[x.mid]; if (!r.allowed.includes(to)) r.allowed.push(to); }); }
-    if (contact) m.contact = contact;
-    if (reply) m.reply = reply;
+    let rec;
+    if (d.enc !== undefined) {                          // end-to-end encrypted (normal path)
+        const chk = checkEnvelope(d.enc, me.id, to, ws.sessionId);
+        if (chk.error) return fail(chk.error);
+        const mids = [];
+        if (d.mids !== undefined) {
+            if (!Array.isArray(d.mids) || d.mids.length > 30) return fail();
+            for (const mid of d.mids) {
+                const r = typeof mid === 'string' ? db.media[mid] : null;
+                if (!r || !r.allowed.includes(me.id)) return fail();     // you can only attach files you own or were sent
+                if (!mids.includes(mid)) mids.push(mid);
+            }
+        }
+        rec = { enc: chk.enc, mids, text: '' };
+    } else {                                            // legacy plaintext: only when explicitly allowed
+        if (REQUIRE_E2EE) return fail('e2ee_required');
+        const text = typeof d.text === 'string' ? d.text.slice(0, MAX_TEXT) : '';
+        const media = d.media ? sanitizeMedia(d.media, me.id) : null, contact = sanitizeContact(d.contact), reply = sanitizeReply(d.reply);
+        if (d.media && !media) return fail();
+        if (!text.trim() && !media && !contact) return fail();
+        rec = { text };
+        if (media) { rec.media = media; rec.mids = media.map(x => x.mid); }
+        if (contact) rec.contact = contact;
+        if (reply) rec.reply = reply;
+    }
+    m = db.messages[id] = Object.assign({ id, seq: (db.seq = (db.seq || 0) + 1), from: me.id, to, ts, status: 'sent', receipt: false }, rec);
+    const blocked = isBlocked(to, me.id);
+    if (blocked) m.blocked = true;                      // recipient blocked the sender: stored, never delivered, sender sees one tick forever
+    (m.mids || []).forEach(mid => { const r = db.media[mid]; if (!blocked && !r.allowed.includes(to)) r.allowed.push(to); });
     store.save();
     ws.send(JSON.stringify({ t: 'ack', id, status: 'sent' }));
-    sendTo(me.id, Object.assign(msgPayload(m), { mine: true, to, toUser: publicUser(db.users[to]) }), ws);   // mirror to my other devices
-    sendTo(to, msgPayload(m));
+    sendMsgTo(me.id, m, { mine: true, toUser: publicUser(db.users[to]) }, ws);   // mirror to my other devices
+    if (!blocked) sendMsgTo(to, m);
 }
 function handleDelivered(ws, d) {
     const m = db.messages[d.id];
-    if (!m || m.to !== ws.user.id || m.status !== 'sent') return;
+    if (!m || m.to !== ws.user.id || m.status !== 'sent' || m.blocked) return;
     m.status = 'delivered'; store.save();
     sendTo(m.from, { t: 'status', id: m.id, status: 'delivered' });
 }
@@ -169,7 +274,7 @@ function handleRead(ws, d) {
     const me = ws.user, other = d.with;
     let changed = false;
     Object.values(db.messages).forEach(m => {
-        if (m.from !== other || m.to !== me.id || m.status === 'read') return;
+        if (m.from !== other || m.to !== me.id || m.status === 'read' || m.blocked) return;
         m.status = 'read'; m.receipt = !!me.privacy.readReceipts; changed = true;
         sendTo(other, { t: 'status', id: m.id, status: m.receipt ? 'read' : 'delivered' });
     });
@@ -183,7 +288,7 @@ const userCall = new Map();      // userId -> callId (busy check)
 
 function userBrief(id) { const u = db.users[id]; return u ? publicUser(u) : null; }
 function callsOf(userId) {
-    return Object.values(db.calls).filter(r => r.from === userId || r.to === userId).sort((a, b) => a.ts - b.ts).slice(-200)
+    return Object.values(db.calls).filter(r => (r.from === userId || r.to === userId) && r.hiddenFor !== userId).sort((a, b) => a.ts - b.ts).slice(-200)
         .map(r => Object.assign({}, r, { fromUser: userBrief(r.from), toUser: userBrief(r.to) }));
 }
 function callMsg(userId, obj, except) { sendTo(userId, Object.assign({ t: 'call' }, obj), except); }
@@ -197,9 +302,10 @@ function finalizeCall(c, outcome) {
     if (userCall.get(c.to) === c.id) userCall.delete(c.to);
     const duration = outcome === 'answered' && c.answeredAt ? Math.round((Date.now() - c.answeredAt) / 1000) : 0;
     const rec = db.calls[c.id] = { id: c.id, from: c.from, to: c.to, kind: c.kind, ts: c.ts, outcome, duration };
+    if (c.hiddenFor) rec.hiddenFor = c.hiddenFor;
     store.save();
     const out = Object.assign({}, rec, { fromUser: userBrief(c.from), toUser: userBrief(c.to) });
-    callMsg(c.from, { op: 'ended', record: out }); callMsg(c.to, { op: 'ended', record: out });
+    callMsg(c.from, { op: 'ended', record: out }); if (!c.hiddenFor) callMsg(c.to, { op: 'ended', record: out });
 }
 
 function handleCall(ws, d) {
@@ -214,6 +320,10 @@ function handleCall(ws, d) {
         if (userCall.has(to)) {                     // callee busy: caller hears busy, callee gets a missed call
             userCall.set(me.id, id);
             return void setTimeout(() => finalizeCall(c, 'busy'), 300);
+        }
+        if (isBlocked(to, me.id)) {                 // blocked: ring "unreachable", the callee never hears about it
+            c.hiddenFor = to; userCall.set(me.id, id);
+            c.ringTimer = setTimeout(() => finalizeCall(c, 'missed'), UNREACHABLE_MS); return;
         }
         userCall.set(me.id, id); userCall.set(to, id);
         if (!isOnline(to)) { c.ringTimer = setTimeout(() => finalizeCall(c, 'missed'), UNREACHABLE_MS); return; }
@@ -269,14 +379,16 @@ const route = (method, re, fn) => routes.push({ method, re, fn });
 route('POST', /^\/api\/auth\/request-otp$/, async (req, res) => {
     const b = await readBody(req); const phone = A.normalizePhone(b.phone);
     if (!phone) return json(res, 400, { error: 'invalid_phone' });
+    if (!limit('otp:' + clientIp(req), AUTH_IP_MAX, 600000)) return json(res, 429, { error: 'too_many_requests' });
     const r = otp.request(phone);
     if (r.error) return json(res, 429, { error: r.error });
     console.log(`[OTP] ${phone} -> ${r.code}   (demo: printed here instead of sent by SMS)`);
-    json(res, 200, { ok: true, isNew: !Object.values(db.users).some(u => u.phone === phone) });
+    json(res, 200, { ok: true });     // same answer for new and existing numbers: no account enumeration
 });
 route('POST', /^\/api\/auth\/verify-otp$/, async (req, res) => {
     const b = await readBody(req); const phone = A.normalizePhone(b.phone);
     if (!phone) return json(res, 400, { error: 'invalid_phone' });
+    if (!limit('verify:' + clientIp(req), AUTH_IP_MAX * 2, 600000)) return json(res, 429, { error: 'too_many_requests' });
     let user = Object.values(db.users).find(u => u.phone === phone);
     const name = clean(b.name, 25);
     if (!user && !name) return json(res, 400, { error: 'name_required' });
@@ -293,7 +405,13 @@ route('POST', /^\/api\/auth\/verify-otp$/, async (req, res) => {
 route('POST', /^\/api\/auth\/refresh$/, async (req, res) => {
     const b = await readBody(req); const tok = typeof b.refreshToken === 'string' ? b.refreshToken : '';
     const s = db.sessions[tok.split('.')[0]];
-    if (!s || A.sha256(tok) !== s.refreshHash) return json(res, 401, { error: 'invalid_refresh' });
+    const h = A.sha256(tok);
+    if (s && s.prevRefreshHash && h === s.prevRefreshHash && h !== s.refreshHash) {
+        // an already-rotated token came back: either a lost response (seconds ago) or a thief. After a short grace the whole session is revoked.
+        if (Date.now() - (s.rotatedAt || 0) > 10000) revokeSession(s.id);
+        return json(res, 401, { error: 'invalid_refresh' });
+    }
+    if (!s || h !== s.refreshHash) return json(res, 401, { error: 'invalid_refresh' });
     const user = db.users[s.userId];
     json(res, 200, Object.assign({ user: selfUser(user) }, issueTokens(user, s)));   // rotates
 });
@@ -315,7 +433,7 @@ route('PATCH', /^\/api\/me$/, async (req, res, a) => {
 });
 route('GET', /^\/api\/sessions$/, async (req, res, a) => {
     json(res, 200, { sessions: Object.values(db.sessions).filter(s => s.userId === a.user.id)
-        .map(s => ({ id: s.id, device: s.device, createdAt: s.createdAt, lastUsed: s.lastUsed, current: s.id === a.session.id })) });
+        .map(s => ({ id: s.id, device: s.device, createdAt: s.createdAt, lastUsed: s.lastUsed, current: s.id === a.session.id, encrypted: !!s.pub })) });
 });
 route('DELETE', /^\/api\/sessions\/([\w-]+)$/, async (req, res, a, m) => {
     const s = db.sessions[m[1]];
@@ -325,9 +443,33 @@ route('DELETE', /^\/api\/sessions\/([\w-]+)$/, async (req, res, a, m) => {
 route('GET', /^\/api\/users\/lookup$/, async (req, res, a, m, url) => {
     const phone = A.normalizePhone(url.searchParams.get('phone') || '');
     if (!phone) return json(res, 400, { error: 'invalid_phone' });
+    if (!limit('lookup:' + a.user.id, LOOKUP_MAX, 3600000)) return json(res, 429, { error: 'too_many_lookups' });
     const u = Object.values(db.users).find(x => x.phone === phone);
     if (!u) return json(res, 404, { error: 'not_on_dubi' });
     json(res, 200, { user: publicUser(u), presence: presenceFor(a.user, u) });
+});
+// public keys for end-to-end encryption: one per device (= session). The server only ever stores PUBLIC keys.
+const B64U = /^[A-Za-z0-9_-]{43}$/;
+route('POST', /^\/api\/keys$/, async (req, res, a) => {
+    const b = await readBody(req), k = b.publicKey;
+    if (!k || k.kty !== 'EC' || k.crv !== 'P-256' || !B64U.test(k.x || '') || !B64U.test(k.y || '')) return json(res, 400, { error: 'invalid_key' });
+    a.session.pub = { kty: 'EC', crv: 'P-256', x: k.x, y: k.y };
+    store.save();
+    json(res, 200, { ok: true, deviceId: a.session.id });
+});
+route('GET', /^\/api\/keys\/([\w-]+)$/, async (req, res, a, m) => {
+    if (!limit('lookup:' + a.user.id, LOOKUP_MAX * 10, 3600000)) return json(res, 429, { error: 'too_many_lookups' });
+    if (!db.users[m[1]]) return json(res, 404, { error: 'not_found' });
+    json(res, 200, { devices: Object.values(db.sessions).filter(s => s.userId === m[1] && s.pub).map(s => ({ deviceId: s.id, publicKey: s.pub })) });
+});
+// server-side blocking: the server (not the app) stops delivery, presence, typing and calls
+route('PUT', /^\/api\/blocks$/, async (req, res, a) => {
+    const b = await readBody(req);
+    a.user.blocked = (Array.isArray(b.ids) ? b.ids : []).filter(id => typeof id === 'string' && db.users[id] && id !== a.user.id).slice(0, 1000);
+    store.save();
+    // re-send presence both ways so a (un)block takes effect immediately
+    peersOf(a.user.id).forEach(pid => { const o = db.users[pid]; if (!o) return; sendTo(pid, presenceFor(o, a.user)); sendTo(a.user.id, presenceFor(a.user, o)); });
+    json(res, 200, { ok: true, count: a.user.blocked.length });
 });
 route('GET', /^\/api\/ice$/, async (req, res, a) => {
     const servers = [];
@@ -339,11 +481,16 @@ route('GET', /^\/api\/ice$/, async (req, res, a) => {
     json(res, 200, { iceServers: servers, turn: !!(TURN_URL && TURN_SECRET) });
 });
 route('GET', /^\/api\/sync$/, async (req, res, a) => {
-    const me = a.user.id, peers = new Set(), msgs = [];
+    const me = a.user.id, sid = a.session.id, peers = new Set(), msgs = [];
     Object.values(db.messages).forEach(m => {
         if (m.from !== me && m.to !== me) return;
+        if (m.blocked && m.to === me) return;
+        const p = msgPayload(m, sid);
+        if (!p) return;                                  // not readable by this device (e.g. sent before it was added)
         peers.add(m.from === me ? m.to : m.from);
-        msgs.push({ id: m.id, seq: m.seq, from: m.from, to: m.to, text: m.text, ts: m.ts, media: m.media, contact: m.contact, reply: m.reply, status: m.from === me ? visibleStatus(m) : m.status });
+        const out = { id: m.id, seq: m.seq, from: m.from, to: m.to, ts: m.ts, status: m.from === me ? visibleStatus(m) : m.status };
+        if (p.enc) out.enc = p.enc; else Object.assign(out, { text: m.text, media: m.media, contact: m.contact, reply: m.reply });
+        msgs.push(out);
     });
     msgs.sort((x, y) => x.ts - y.ts);
     json(res, 200, { peers: [...peers].map(id => ({ user: publicUser(db.users[id]), presence: presenceFor(a.user, db.users[id]) })), messages: msgs.slice(-5000), calls: callsOf(a.user.id) });
@@ -407,8 +554,10 @@ function serveStatic(req, res, pathname) {
 
 const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://x');
+    securityHeaders(req, res);
     try {
         if (url.pathname.startsWith('/api/')) {
+            if (!limit('api:' + clientIp(req), API_IP_MAX, 60000)) return json(res, 429, { error: 'rate_limited' });
             const mm = /^\/api\/media(?:\/([\w-]+))?$/.exec(url.pathname);
             if (mm && ((req.method === 'POST' && !mm[1]) || (req.method === 'GET' && mm[1]))) {
                 const au = authUser(req); if (!au) return json(res, 401, { error: 'unauthorized' });
@@ -431,10 +580,12 @@ const server = http.createServer(async (req, res) => {
 });
 
 // ---------- websocket ----------
-const wss = new WebSocketServer({ noServer: true, maxPayload: 256 * 1024 });
+const wss = new WebSocketServer({ noServer: true, maxPayload: 640 * 1024 });
 server.on('upgrade', (req, socket, head) => {
     const url = new URL(req.url, 'http://x');
     if (url.pathname !== '/ws') return socket.destroy();
+    const origin = req.headers.origin;   // browsers always send it: refuse pages from other sites (cross-site WebSocket hijacking)
+    if (origin) { let ok = false; try { ok = new URL(origin).host === req.headers.host; } catch (e) { /* bad origin */ } if (!ok) { socket.write('HTTP/1.1 403 Forbidden\r\n\r\n'); return socket.destroy(); } }
     const a = authToken(url.searchParams.get('token') || '');
     wss.handleUpgrade(req, socket, head, ws => {
         if (!a) return ws.close(4401, 'unauthorized');
@@ -449,7 +600,7 @@ wss.on('connection', ws => {
     sockets.get(me.id).add(ws);
     ws.send(JSON.stringify({ t: 'hello', user: selfUser(me) }));
     peersOf(me.id).forEach(pid => ws.send(JSON.stringify(presenceFor(me, db.users[pid]))));
-    deliverPending(me.id);
+    deliverPending(me.id, ws);
     callOnConnect(me, ws);
     if (!wasOnline) broadcastPresence(me);
 
@@ -467,7 +618,7 @@ wss.on('connection', ws => {
             case 'read': return handleRead(ws, d);
             case 'call': return handleCall(ws, d);
             case 'typing':
-                if (db.users[d.to]) sendTo(d.to, { t: 'typing', from: me.id, on: !!d.on });
+                if (db.users[d.to] && !eitherBlocked(me.id, d.to)) sendTo(d.to, { t: 'typing', from: me.id, on: !!d.on });
                 return;
             case 'ping': return ws.send('{"t":"pong"}');
         }
