@@ -44,3 +44,6 @@ Only the sender and the people a message was sent to can download a file. Back u
 - Accessibility: keyboard navigation everywhere, skip link, focus rings, dialog focus trapping, screen-reader roles and live regions, reduced-motion support. Automated axe-core audit (WCAG A/AA) is clean.
 - Going online: see DEPLOY.md (Docker + automatic HTTPS), `/healthz` for monitoring.
 - Static files: only client assets are served; server code, `data/` and `node_modules` are never downloadable, even in the flat layout.
+
+## Reactions, edits, delete for everyone (Phase 14)
+Work between real accounts. They are sent as control messages inside the normal encrypted envelope (the server can't tell them from chat messages), only the author can edit or delete a message, and they reach your other devices and offline recipients.

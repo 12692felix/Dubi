@@ -1038,6 +1038,7 @@ function setMessageStatus(chatId, msgId, status) {
 // Sends everything that is still waiting (after reconnecting / after a refresh)
 function flushPending() {
     if (!navigator.onLine || !isActiveTab) return;
+    if (NET.real) netFlushCtl();
     chats.forEach(chat => {
         chat.messages.forEach(m => {
             if (m.sender !== 'me' || m.deleted || m.status === 'read') return;
@@ -1248,7 +1249,6 @@ function showPopover(opts) {
 // ------------------------------------------
 function canEdit(msg) {
     const ac = getActiveChat();
-    if (ac && ac.real) return false; // edits would only change my copy
     return msg.sender === 'me' && !msg.deleted && !msg.forwarded && !msg.media && !msg.poll && !msg.contact && (Date.now() - msg.timestamp) <= EDIT_WINDOW_MS;
 }
 
@@ -1300,13 +1300,12 @@ function toggleReaction(id, emoji) {
     const chat = getActiveChat();
     const msg = findMsg(chat, id);
     if (!msg || msg.deleted) return;
-    if (chat.real) { showToast('Reactions to real people arrive in a later phase'); return; }
-
     const reactions = Object.assign({}, msg.reactions);
     if (reactions.me === emoji) delete reactions.me; else reactions.me = emoji;
     msg.reactions = reactions;
     saveData();
     renderMessages('keep');
+    if (chat.real) netSendCtl(chat, { op: 'react', target: id, emoji: reactions.me || '' });
 }
 
 // ---- star ----
@@ -1356,6 +1355,7 @@ function commitEdit(chat, text) {
         msg.text = text;
         msg.edited = true;
         saveData();
+        if (chat.real) netSendCtl(chat, { op: 'edit', target: msg.id, text });
     }
     $('messageInput').value = '';
     autoResizeInput();
@@ -1528,7 +1528,7 @@ function openDeleteModal(ids) {
     const msgs = chat.messages.filter(m => ids.includes(m.id));
     if (!msgs.length) return;
 
-    const canEveryone = !chat.real && msgs.every(m => m.sender === 'me' && !m.deleted && (Date.now() - m.timestamp) <= DELETE_EVERYONE_MS);
+    const canEveryone = msgs.every(m => m.sender === 'me' && !m.deleted && (Date.now() - m.timestamp) <= DELETE_EVERYONE_MS);
     const buttons = [];
     if (canEveryone) buttons.push({ label: 'Delete for everyone', kind: 'danger', onClick: () => performDelete(ids, true) });
     buttons.push({ label: 'Delete for me', kind: 'danger', onClick: () => performDelete(ids, false) });
@@ -1550,6 +1550,7 @@ function performDelete(ids, everyone) {
         const msg = findMsg(chat, id);
         if (!msg) return;
         if (everyone) {
+            if (chat.real) netSendCtl(chat, { op: 'del', target: id });
             msg.deleted = true;
             msg.text = '';
             delete msg.media; delete msg.poll; delete msg.contact;

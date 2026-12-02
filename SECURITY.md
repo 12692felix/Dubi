@@ -27,7 +27,7 @@
 - Data on the device itself (localStorage chat cache, auth tokens) is plaintext at rest. Use a device lock.
   XSS would be the main client threat; the CSP is the safety net.
 - A device added later cannot read old messages unless a backup is restored. Adding a device changes the security code.
-- Groups, status, reactions, polls, edit/delete-for-everyone are still local-only for real accounts and not E2E.
+- Groups, status and polls are still local-only for real accounts and not E2E. Reactions, edits and delete-for-everyone are end-to-end encrypted, but "delete for everyone" is a request to the other person's app: it can't erase a copy they already saved, screenshotted or backed up, and the encrypted original stays on the server until your data is purged.
 - OTP is printed to the server console (no SMS provider): real deployments need one, plus CAPTCHA/abuse controls.
 
 ## Before going live

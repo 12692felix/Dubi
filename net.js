@@ -215,8 +215,9 @@ async function netOpen(d) {
 const NET_KINDS = ['image', 'video', 'audio', 'doc'];
 function netCleanBody(b) {
     const str = (v, n) => typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, n) : '';
+    const txt = (v, n) => typeof v === 'string' ? v.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').slice(0, n) : '';   // keeps line breaks and tabs
     const num = (v, lo, hi) => (typeof v === 'number' && isFinite(v)) ? Math.min(hi, Math.max(lo, v)) : undefined;
-    const out = { text: str(b && b.t, 8000) };
+    const out = { text: txt(b && b.t, 8000) };
     if (b && Array.isArray(b.media) && b.media.length && b.media.length <= 30) {
         const items = [];
         for (const m of b.media) {
@@ -236,7 +237,13 @@ function netCleanBody(b) {
         if (items.length) out.media = items;
     }
     if (b && b.contact && typeof b.contact === 'object') { const name = str(b.contact.name, 40); if (name) out.contact = { name, phone: str(b.contact.phone, 24) }; }
-    if (b && b.reply && typeof b.reply === 'object' && typeof b.reply.id === 'string') out.reply = { id: b.reply.id.slice(0, 64), text: str(b.reply.text, 200) };
+    if (b && b.reply && typeof b.reply === 'object' && typeof b.reply.id === 'string') out.reply = { id: b.reply.id.slice(0, 64), text: txt(b.reply.text, 200) };
+    const c = b && b.ctl;       // control message: react / edit / delete-for-everyone aimed at an earlier message
+    if (c && typeof c === 'object' && typeof c.target === 'string' && c.target.length <= 64 && ['react', 'edit', 'del'].includes(c.op)) {
+        out.ctl = { op: c.op, target: c.target };
+        if (c.op === 'react') out.ctl.emoji = str(c.emoji, 16);
+        if (c.op === 'edit') { out.ctl.text = txt(c.text, 8000); if (!out.ctl.text.trim()) delete out.ctl; }
+    }
     return out;
 }
 
@@ -255,6 +262,7 @@ async function netSync() {
         if (!mine && m.status === 'sent') continue;          // the socket will push it
         const o = await netOpen(m);
         if (mine && o.undecryptable) continue;
+        if (o.ctl) { netApplyCtl(chat, o.ctl, mine); if (!mine) netSend2({ t: 'delivered', id: m.id }); changed = true; continue; }
         const msg = Object.assign({ id: m.id, text: o.text, sender: mine ? 'me' : 'them', timestamp: m.ts, status: mine ? m.status : 'read' }, netIncomingExtra(chat, o));
         if (o.undecryptable) msg.undecryptable = true;
         chat.messages.push(msg); changed = true;
@@ -325,6 +333,7 @@ function netOnMessage(d) {
             })();
             break;
         case 'ack': {
+            delete netCtlPending[d.id];
             const cid = wsChatOf[d.id] || netFindChatOfMsg(d.id);
             if (cid) setMessageStatus(cid, d.id, d.status);
             delete wsChatOf[d.id];
@@ -346,6 +355,11 @@ function netOnMessage(d) {
         case 'presence': netApplyPresence(d); break;
         case 'call': rtcOnEvent(d); break;
         case 'error': {
+            if (d.id && netCtlPending[d.id]) {
+                const p = netCtlPending[d.id];
+                if (d.code === 'devices_changed' && ++p.tries <= 2) { E2E.peers.clear(); netFlushCtl(); } else delete netCtlPending[d.id];
+                break;
+            }
             if (d.id && d.code === 'devices_changed') {   // a device was added/removed: refresh key lists and wrap again (once)
                 const cid = netFindChatOfMsg(d.id), chat = cid && getChat(cid), msg = chat && findMsg(chat, d.id);
                 if (msg && (netSendTries[d.id] = (netSendTries[d.id] || 0) + 1) <= 2) {
@@ -378,6 +392,7 @@ async function netIncoming(d) {
         if (findMsg(chat, d.id)) return;
         const o = await netOpen(d);
         if (o.undecryptable) return;
+        if (o.ctl) { netApplyCtl(chat, o.ctl, true); return; }
         chat.messages.push(Object.assign({ id: d.id, text: o.text, sender: 'me', timestamp: d.ts, status: 'sent' }, netIncomingExtra(chat, o)));
         chat.hidden = false; touchChat(chat, d.ts); saveData(); renderSidebar();
         if (activeChatId === chat.id) renderMessages('bottom');
@@ -387,6 +402,7 @@ async function netIncoming(d) {
     if (findMsg(chat, d.id)) { netSend2({ t: 'delivered', id: d.id }); return; }   // duplicate push
     if (chat.blocked) { netSend2({ t: 'delivered', id: d.id }); return; }
     const o = await netOpen(d);
+    if (o.ctl) { netApplyCtl(chat, o.ctl, false); netSend2({ t: 'delivered', id: d.id }); return; }
     const extra = netIncomingExtra(chat, o);
     if (o.undecryptable) extra.undecryptable = true;
     receiveMessage(chat.id, o.text, Object.assign({ id: d.id, timestamp: d.ts }, extra));
@@ -397,6 +413,41 @@ async function netIncoming(d) {
 
 // ---------- hooks used by app.js ----------
 const netSendTries = {};
+// ---------- control messages (reactions, edits, delete for everyone) ----------
+// They travel inside the same end-to-end envelope as chat messages, so the server can't tell them apart.
+const netCtlPending = {};
+function netApplyCtl(chat, ctl, mine) {
+    const msg = findMsg(chat, ctl.target);
+    if (!msg || msg.deleted) return;
+    if (ctl.op === 'react') {
+        const reactions = Object.assign({}, msg.reactions), who = mine ? 'me' : 'them';
+        if (ctl.emoji) reactions[who] = ctl.emoji; else delete reactions[who];
+        msg.reactions = reactions;
+    } else if (msg.sender !== (mine ? 'me' : 'them')) {
+        return;                                              // only the author may edit or delete their own message
+    } else if (ctl.op === 'edit') {
+        if (msg.media || msg.contact || msg.poll || !ctl.text) return;
+        msg.text = ctl.text; msg.edited = true;
+    } else if (ctl.op === 'del') {
+        msg.deleted = true; msg.text = ''; msg.starred = false; msg.forwarded = false; msg.edited = false;
+        delete msg.media; delete msg.poll; delete msg.contact; delete msg.reactions; delete msg.replyTo;
+        chat.pins = (chat.pins || []).filter(p => p.id !== msg.id);
+    }
+    saveData(); renderSidebar();
+    if (activeChatId === chat.id) renderMessages('keep');
+}
+async function netSendCtl(chat, ctl, id) {
+    if (!NET.real || !chat || !chat.real) return;
+    id = id || newId();
+    const p = netCtlPending[id] || (netCtlPending[id] = { chat: chat.id, ctl, tries: 0 });
+    if (!NET.ready || !E2E.ready) return;                    // netFlushCtl() sends it after (re)connecting
+    try {
+        const env = await e2eEncrypt(chat.id, id, { ctl: p.ctl });
+        netSend2({ t: 'send', id, to: chat.id, ts: Date.now(), enc: env });
+    } catch (e) { delete netCtlPending[id]; if (e.message === 'peer_has_no_keys') showToast(`${chat.name} can't receive encrypted messages yet.`); }
+}
+function netFlushCtl() { Object.keys(netCtlPending).forEach(id => { const p = netCtlPending[id], c = getChat(p.chat); if (c) netSendCtl(c, p.ctl, id); else delete netCtlPending[id]; }); }
+
 async function netSend(chat, msg) {
     if (!NET.ready) return;                    // flushPending() retries after reconnect
     if (!E2E.ready) { if (!netSend.warned) { netSend.warned = true; showToast(E2E.unavailable ? 'Encryption needs https:// or localhost' : 'Setting up encryption… your message will send in a moment'); } return; }
