@@ -36,3 +36,11 @@ DUBI_LOOKUP_MAX (60 phone lookups / hour / user).
 
 Media: files are uploaded to the server (default `server/data/media/`, env `DUBI_MEDIA_DIR`), max 64 MB each.
 Only the sender and the people a message was sent to can download a file. Back up `server/data/` (db.json + media/).
+
+
+## Phone, install and deployment (Phase 13)
+- On screens up to 760 px wide DUBI shows one pane at a time (chat list, then the conversation with a ← back button; the phone's Back gesture works too). Long-press a message or chat for its menu.
+- It's an installable app (PWA): open it in Chrome/Edge/Safari and choose Install / Add to Home screen. The app shell opens offline from a service worker; messages still need a connection.
+- Accessibility: keyboard navigation everywhere, skip link, focus rings, dialog focus trapping, screen-reader roles and live regions, reduced-motion support. Automated axe-core audit (WCAG A/AA) is clean.
+- Going online: see DEPLOY.md (Docker + automatic HTTPS), `/healthz` for monitoring.
+- Static files: only client assets are served; server code, `data/` and `node_modules` are never downloadable, even in the flat layout.

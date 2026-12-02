@@ -540,14 +540,17 @@ sweepMedia();
 setInterval(sweepMedia, 3600 * 1000).unref();
 
 // ---------- static ----------
-const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.png': 'image/png', '.svg': 'image/svg+xml', '.ico': 'image/x-icon' };
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.png': 'image/png', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.webmanifest': 'application/manifest+json', '.txt': 'text/plain; charset=utf-8' };
+// Only client assets are ever served. In the flat layout the client folder is also the server folder, so server code, data/ and node_modules must stay private.
+const PRIVATE_FILES = new Set(['server.js', 'store.js', 'auth.js', 'package.json', 'package-lock.json']);
+const isPrivatePath = (rel) => rel.split(/[\\/]/).some(seg => seg.startsWith('.') || seg === 'node_modules' || seg === 'data' || seg === 'server') || PRIVATE_FILES.has(path.basename(rel));
 function serveStatic(req, res, pathname) {
     let rel = decodeURIComponent(pathname); if (rel === '/') rel = '/index.html';
     const file = path.normalize(path.join(CLIENT_DIR, rel));
-    if (!file.startsWith(CLIENT_DIR + path.sep)) { res.writeHead(403); return res.end(); }
+    if (!file.startsWith(CLIENT_DIR + path.sep) || isPrivatePath(path.relative(CLIENT_DIR, file)) || !MIME[path.extname(file)]) { res.writeHead(404); return res.end('Not found'); }
     fs.readFile(file, (err, buf) => {
         if (err) { res.writeHead(404); return res.end('Not found'); }
-        res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
+        res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': /^\/icons\//.test(rel) ? 'public, max-age=86400' : 'no-cache' });
         res.end(buf);
     });
 }
@@ -571,6 +574,7 @@ const server = http.createServer(async (req, res) => {
             }
             return await r.fn(req, res, a, url.pathname.match(r.re), url);
         }
+        if (url.pathname === '/healthz') { res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); return res.end('{"ok":true}'); }
         if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405); return res.end(); }
         serveStatic(req, res, url.pathname);
     } catch (e) {

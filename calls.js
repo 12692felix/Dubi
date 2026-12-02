@@ -168,7 +168,7 @@ function callsTabChanged(tabName) {
     }
 }
 
-function showCallDetail(id) { callUi.detail = id; renderCallPane(); }
+function showCallDetail(id) { callUi.detail = id; renderCallPane(); syncMobileView(); }
 
 // ---------- starting calls ----------
 let call = null; // the call in progress
@@ -649,7 +649,7 @@ function setupCalls() {
     $('callPane').addEventListener('click', (e) => {
         const b = e.target.closest('[data-act], #cdBack');
         if (!b) return;
-        if (b.id === 'cdBack') { callUi.detail = null; renderCallPane(); return; }
+        if (b.id === 'cdBack') { mobileBack(); return; }
         const act = b.dataset.act, id = b.dataset.contact;
         if (act === 'start') openStartCallModal();
         else if (act === 'link') openCallLinkModal();

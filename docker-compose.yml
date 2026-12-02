@@ -1,0 +1,27 @@
+# DUBI behind Caddy (automatic HTTPS). Usage:  DUBI_DOMAIN=chat.example.com docker compose up -d
+services:
+  dubi:
+    build: .
+    restart: unless-stopped
+    environment:
+      DUBI_HTTPS: "1"            # sends HSTS
+      DUBI_TRUST_PROXY: "1"      # real client IPs for rate limits (Caddy sets X-Forwarded-For)
+      DUBI_REQUIRE_E2EE: "1"
+      # DUBI_TURN_URL: "turn:${DUBI_DOMAIN}:3478"   # calls across strict NATs need a TURN server (see README)
+      # DUBI_TURN_SECRET: "change-me"
+    volumes:
+      - dubi-data:/data
+    expose: ["3000"]
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    environment:
+      DUBI_DOMAIN: ${DUBI_DOMAIN:?set DUBI_DOMAIN, e.g. chat.example.com}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+    depends_on: [dubi]
+volumes:
+  dubi-data:
+  caddy-data:

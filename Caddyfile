@@ -1,0 +1,4 @@
+{$DUBI_DOMAIN} {
+	encode gzip
+	reverse_proxy dubi:3000
+}

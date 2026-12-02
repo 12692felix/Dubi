@@ -1,0 +1,22 @@
+// DUBI service worker: lets the app shell open offline. Never touches the API, sockets or media.
+const VERSION = 'dubi-shell-v13';
+const SHELL = ['./', 'index.html', 'style.css', 'net.js', 'crypto.js', 'media.js', 'panels.js', 'groups.js', 'status.js', 'calls.js', 'rtc.js', 'app.js', 'a11y.js', 'pwa.js', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png'];
+
+self.addEventListener('install', (e) => {
+    e.waitUntil(caches.open(VERSION).then(c => Promise.all(SHELL.map(u => c.add(u).catch(() => null)))).then(() => self.skipWaiting()));
+});
+self.addEventListener('activate', (e) => {
+    e.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => k !== VERSION).map(k => caches.delete(k)))).then(() => self.clients.claim()));
+});
+self.addEventListener('fetch', (e) => {
+    const req = e.request, url = new URL(req.url);
+    if (req.method !== 'GET' || url.origin !== location.origin) return;                // fonts etc: browser default
+    if (url.pathname.startsWith('/api/') || url.pathname === '/ws' || url.pathname === '/healthz') return;   // private data is never cached
+    // network first (so updates arrive immediately), cache as the offline fallback
+    e.respondWith(
+        fetch(req).then(res => {
+            if (res.ok && res.type === 'basic') { const copy = res.clone(); caches.open(VERSION).then(c => c.put(req, copy)); }
+            return res;
+        }).catch(() => caches.match(req).then(r => r || (req.mode === 'navigate' ? caches.match('index.html') : Response.error())))
+    );
+});

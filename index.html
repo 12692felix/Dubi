@@ -2,14 +2,19 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="theme-color" content="#D32F2F">
+    <meta name="description" content="DUBI: private messaging and calls in your browser.">
+    <link rel="manifest" href="manifest.webmanifest">
+    <link rel="apple-touch-icon" href="icons/icon-192.png">
     <title>DUBI Web</title>
-    <link rel="icon" id="favicon" href="data:,">
+    <link rel="icon" id="favicon" href="icons/icon.svg" type="image/svg+xml">
     <link rel="stylesheet" href="style.css">
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
 </head>
 <body>
 
+    <a class="skip-link" href="#messageInput">Skip to message box</a>
     <div class="app-container">
 
         <!-- LEFT SIDEBAR (Chat List) -->
@@ -114,6 +119,7 @@
 
                 <!-- Normal header -->
                 <header class="chat-header" id="chatHeader">
+                    <button type="button" class="icon-btn mobile-only" id="chatBack" aria-label="Back to chats">←</button>
                     <div class="chat-header-left clickable" id="chatHeaderInfo" role="button" aria-label="Contact info">
                         <div class="avatar" id="chatAvatar">D</div>
                         <div class="chat-header-info">
@@ -391,5 +397,7 @@
     <script src="calls.js"></script>
     <script src="rtc.js"></script>
     <script src="app.js"></script>
+    <script src="a11y.js"></script>
+    <script src="pwa.js"></script>
 </body>
 </html>

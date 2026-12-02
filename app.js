@@ -676,6 +676,24 @@ function resetTransientUI() {
     renderComposerBar();
 }
 
+// Phone layout: one pane at a time. body.m-open = the chat (or call details) pane is showing.
+const isPhone = () => window.matchMedia('(max-width: 760px)').matches;
+function syncMobileView() {
+    const calls = $('chatScreen').classList.contains('calls-mode');
+    const open = calls ? !!(typeof callUi !== 'undefined' && callUi.detail) : activeChatId !== null;
+    const was = document.body.classList.contains('m-open');
+    document.body.classList.toggle('m-open', open);
+    if (open && !was && isPhone()) { try { history.pushState({ dubi: 1 }, ''); } catch (e) { /* ignore */ } }   // phone Back button closes the chat
+}
+function mobileBack() {
+    if (history.state && history.state.dubi) { history.back(); return; }
+    if ($('chatScreen').classList.contains('calls-mode')) { callUi.detail = null; renderCallPane(); } else closeChat();
+}
+window.addEventListener('popstate', () => {
+    if (!document.body.classList.contains('m-open')) return;
+    if ($('chatScreen').classList.contains('calls-mode')) { callUi.detail = null; renderCallPane(); } else closeChat();
+});
+
 function openChat(id) {
     const chat = getChat(id);
     if (!chat) return;
@@ -712,7 +730,8 @@ function openChat(id) {
     renderSidebar();
     renderMessages('open');
     updateAttention();
-    $('messageInput').focus();
+    syncMobileView();
+    if (!isPhone()) $('messageInput').focus();   // on phones this would pop the keyboard up over the chat
 }
 
 function closeChat() {
@@ -723,6 +742,7 @@ function closeChat() {
     $('chatPanel').classList.add('hidden');
     $('emptyState').classList.remove('hidden');
     renderSidebar();
+    syncMobileView();
 }
 
 // ------------------------------------------
@@ -2414,7 +2434,7 @@ function insertAtCaret(text) {
 function autoResizeInput() {
     const input = $('messageInput');
     input.style.height = 'auto';
-    input.style.height = Math.min(input.scrollHeight, 120) + 'px';
+    input.style.height = Math.max(44, Math.min(input.scrollHeight, 120)) + 'px';   // 44 floor: a hidden panel reports scrollHeight 0
 }
 
 // ------------------------------------------
@@ -2429,6 +2449,7 @@ function switchTab(tabName) {
     renderFilterBar();
     if (tabName === 'status') renderStatusList();
     callsTabChanged(tabName); // calls.js: right pane switches to the call card on the Calls tab
+    syncMobileView();
 }
 
 // ------------------------------------------
@@ -2498,6 +2519,7 @@ function renderAll() {
         $('chatPanel').classList.add('hidden');
         $('emptyState').classList.remove('hidden');
     }
+    syncMobileView();
     updateAttention();
     updateConnectionUI();
     updateNotifBanner();
@@ -2592,6 +2614,7 @@ function setupMessageActions() {
 
     // Select-mode header buttons
     $('selClose').addEventListener('click', exitSelectMode);
+    $('chatBack').addEventListener('click', mobileBack);
     $('selStar').addEventListener('click', () => toggleStar([...selectedIds]));
     $('selCopy').addEventListener('click', () => copyMessages(orderedSelected(getActiveChat()).map(m => m.id)));
     $('selForward').addEventListener('click', () => openForwardModal(orderedSelected(getActiveChat()).map(m => m.id)));
