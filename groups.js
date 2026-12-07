@@ -38,8 +38,8 @@ function senderLabel(chat, msg) {
 }
 
 function amAdmin(chat) { return isGroup(chat) && !chat.left && chat.myRole === 'admin'; }
-function canEditInfo(chat) { return isGroup(chat) && !chat.left && (chat.editInfo === 'all' || chat.myRole === 'admin'); }
-function canAddMembers(chat) { return isGroup(chat) && !chat.left && (chat.addMembers === 'all' || chat.myRole === 'admin'); }
+function canEditInfo(chat) { return isGroup(chat) && !chat.left && ((!chat.real && chat.editInfo === 'all') || chat.myRole === 'admin'); }
+function canAddMembers(chat) { return isGroup(chat) && !chat.left && ((!chat.real && chat.addMembers === 'all') || chat.myRole === 'admin'); }
 
 // Why you can't write in this chat ('' = you can)
 function groupSendBlock(chat) {
@@ -284,7 +284,6 @@ function openGroupMessageInfo(chat, msg) {
 
 // ---------- creating a group ----------
 function openNewGroupFlow() {
-    if (NET.real) { showToast('Groups with real people arrive in a later phase'); return; }
     const people = chats.filter(c => !isGroup(c)).sort((a, b) => a.name.localeCompare(b.name));
     const selected = new Set();
     openSidePanel('Add group members', (body) => {
@@ -310,7 +309,7 @@ function openNewGroupFlow() {
                 row.dataset.id = c.id;
                 row.addEventListener('click', () => {
                     if (selected.has(c.id)) selected.delete(c.id);
-                    else if (selected.size >= MAX_GROUP_MEMBERS) { showToast(`A group can have up to ${MAX_GROUP_MEMBERS} members here`); return; }
+                    else if (selected.size >= (NET.real ? RG_MAX_MEMBERS : MAX_GROUP_MEMBERS)) { showToast(`A group can have up to ${NET.real ? RG_MAX_MEMBERS : MAX_GROUP_MEMBERS} members here`); return; }
                     else selected.add(c.id);
                     refreshChips();
                 });
@@ -357,9 +356,9 @@ function openGroupNameStep(memberIds) {
 }
 
 function createGroup(name, memberIds, disappearing) {
-    const id = 'g-' + Date.now().toString(36) + Math.floor(Math.random() * 100);
+    const id = 'g-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
     const chat = normalizeChat({
-        id, name: name.slice(0, MAX_GROUP_NAME), type: 'group', unread: 0, messages: [], createdBy: 'me', myRole: 'admin',
+        id, name: name.slice(0, MAX_GROUP_NAME), type: 'group', unread: 0, messages: [], createdBy: 'me', myRole: 'admin', real: !!NET.real, editInfo: 'admins', addMembers: 'admins',
         members: memberIds.map(m => ({ id: m, role: 'member' })), disappearing: disappearing || 0
     });
     chats.push(chat);
@@ -371,6 +370,7 @@ function createGroup(name, memberIds, disappearing) {
         chat.messages.push({ id: newId(), type: 'system', sender: 'system', text: `You turned on disappearing messages. New messages will disappear from this chat after ${label}.`, timestamp: t + 2, status: 'read' });
     }
     touchChat(chat, t + 2);
+    if (chat.real) rgCreate(chat);
     saveData();
     closeSidePanels();
     renderSidebar();
@@ -446,7 +446,7 @@ function groupInfoBottom(chat, body) {
         add.id = 'addMemberRow';
         section.appendChild(add);
     }
-    if (amAdmin(chat) || chat.addMembers === 'all') {
+    if (!chat.real && (amAdmin(chat) || chat.addMembers === 'all')) {   // invite links need a directory service; real groups add people by name
         const link = rowItem('🔗', 'Invite to group via link', '', () => openInviteModal(chat.id));
         link.id = 'inviteRow';
         section.appendChild(link);
@@ -482,9 +482,9 @@ function groupInfoBottom(chat, body) {
             r.dataset.perm = key;
             perm.appendChild(r);
         };
-        addPerm('✏️', 'Edit group info', 'editInfo', 'edit this group\'s info');
+        if (!chat.real) addPerm('✏️', 'Edit group info', 'editInfo', 'edit this group\'s info');
         addPerm('💬', 'Send messages', 'sendMessages', 'send messages');
-        addPerm('➕', 'Add members', 'addMembers', 'add other members');
+        if (!chat.real) addPerm('➕', 'Add members', 'addMembers', 'add other members');
         body.appendChild(perm);
     }
 
@@ -540,7 +540,7 @@ function openAddMembersModal(chatId) {
     if (!chat || !canAddMembers(chat)) return;
     const candidates = chats.filter(c => !isGroup(c) && !groupMember(chat, c.id)).sort((a, b) => a.name.localeCompare(b.name));
     if (!candidates.length) { showToast('Everyone you know is already in this group'); return; }
-    const room = MAX_GROUP_MEMBERS - chat.members.length;
+    const room = (chat.real ? RG_MAX_MEMBERS : MAX_GROUP_MEMBERS) - chat.members.length;
     if (room <= 0) { showToast(`A group can have up to ${MAX_GROUP_MEMBERS} members here`); return; }
     const chosen = new Set();
     const body = el('div');
@@ -632,6 +632,7 @@ function confirmExitGroup(chatId) {
 function exitGroup(chatId) {
     const chat = getChat(chatId);
     if (!chat || chat.left) return;
+    if (chat.real) rgLeave(chat);
     const wasAdmin = chat.myRole === 'admin';
     chat.left = true;
     chat.pinnedAt = null;

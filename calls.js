@@ -179,6 +179,7 @@ function startCall(contactId, kind) {
     if (c.blocked) { showToast(`You blocked ${c.name}. Unblock to call.`); return; }
     if (call) { showToast("You're already on a call"); return; }
     if (!navigator.onLine) { showToast("You're offline. Check your connection to make a call."); return; }
+    if (isGroup(c)) { showToast('Group calls are coming later. Call a member from their chat.'); return; }
     if (c.real) { rtcStartCall(c, kind); return; } // real WebRTC call (rtc.js)
     beginCall({ contact: c.id, kind, dir: 'out', state: 'calling' });
     const speed = CALL_SPEED;

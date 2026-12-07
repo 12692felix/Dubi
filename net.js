@@ -213,6 +213,7 @@ async function netOpen(d) {
 
 // The server can't see inside an envelope, so the RECEIVING client validates everything a sender controls.
 const NET_KINDS = ['image', 'video', 'audio', 'doc'];
+const RG_ID = /^g-[a-z0-9]{4,40}$/;
 function netCleanBody(b) {
     const str = (v, n) => typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, n) : '';
     const txt = (v, n) => typeof v === 'string' ? v.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').slice(0, n) : '';   // keeps line breaks and tabs
@@ -238,6 +239,19 @@ function netCleanBody(b) {
     }
     if (b && b.contact && typeof b.contact === 'object') { const name = str(b.contact.name, 40); if (name) out.contact = { name, phone: str(b.contact.phone, 24) }; }
     if (b && b.reply && typeof b.reply === 'object' && typeof b.reply.id === 'string') out.reply = { id: b.reply.id.slice(0, 64), text: txt(b.reply.text, 200) };
+    if (b && b.g && typeof b.g === 'object' && RG_ID.test(b.g.id || '')) {
+        const mid = typeof b.g.mid === 'string' && /^[\w.-]{4,64}$/.test(b.g.mid) ? b.g.mid : '';
+        out.g = { id: b.g.id, mid };
+    }
+    const gc = b && b.gc;       // group management: roster snapshot or "I left"
+    if (gc && typeof gc === 'object' && RG_ID.test(gc.id || '')) {
+        if (gc.op === 'leave') out.gc = { op: 'leave', id: gc.id };
+        else if (gc.op === 'snap' && Array.isArray(gc.members) && gc.members.length <= 40 && Number.isInteger(gc.v) && gc.v >= 1 && gc.v < 1e9) {
+            const seen = new Set(), members = [];
+            for (const m of gc.members) if (m && typeof m.id === 'string' && /^[\w-]{4,64}$/.test(m.id) && !seen.has(m.id)) { seen.add(m.id); members.push({ id: m.id, role: m.role === 'admin' ? 'admin' : 'member' }); }
+            out.gc = { op: 'snap', id: gc.id, v: gc.v, name: str(gc.name, 25) || 'Group', desc: txt(gc.desc, 500), sendMessages: gc.sendMessages === 'admins' ? 'admins' : 'all', members };
+        }
+    }
     const c = b && b.ctl;       // control message: react / edit / delete-for-everyone aimed at an earlier message
     if (c && typeof c === 'object' && typeof c.target === 'string' && c.target.length <= 64 && ['react', 'edit', 'del'].includes(c.op)) {
         out.ctl = { op: c.op, target: c.target };
@@ -255,6 +269,7 @@ async function netSync() {
     for (const m of d.messages) {
         maxSeq = Math.max(maxSeq, m.seq || 0);
         const mine = m.from === me, peerId = mine ? m.to : m.from;
+        if (mine && m.id.includes('~')) rgOnStatus(m.id, m.status);   // group ticks after a reload
         const chat = getChat(peerId); if (!chat) continue;
         const local = findMsg(chat, m.id);
         if (local) { if (mine) setMessageStatus(chat.id, m.id, m.status); continue; }
@@ -262,6 +277,7 @@ async function netSync() {
         if (!mine && m.status === 'sent') continue;          // the socket will push it
         const o = await netOpen(m);
         if (mine && o.undecryptable) continue;
+        if ((o.g || o.gc) && !o.undecryptable) { await rgOnIncoming(m, o, mine, { quiet: true, seen: m.status === 'read' }); if (!mine && m.status !== 'read') netSend2({ t: 'delivered', id: m.id }); changed = true; continue; }
         if (o.ctl) { netApplyCtl(chat, o.ctl, mine); if (!mine) netSend2({ t: 'delivered', id: m.id }); changed = true; continue; }
         const msg = Object.assign({ id: m.id, text: o.text, sender: mine ? 'me' : 'them', timestamp: m.ts, status: mine ? m.status : 'read' }, netIncomingExtra(chat, o));
         if (o.undecryptable) msg.undecryptable = true;
@@ -333,13 +349,15 @@ function netOnMessage(d) {
             })();
             break;
         case 'ack': {
-            delete netCtlPending[d.id];
+            delete netPending[d.id];
+            if (rgOnStatus(d.id, d.status)) break;
             const cid = wsChatOf[d.id] || netFindChatOfMsg(d.id);
             if (cid) setMessageStatus(cid, d.id, d.status);
             delete wsChatOf[d.id];
             break;
         }
         case 'status': {
+            if (rgOnStatus(d.id, d.status)) break;
             const cid = netFindChatOfMsg(d.id);
             if (cid) setMessageStatus(cid, d.id, d.status);
             break;
@@ -355,9 +373,9 @@ function netOnMessage(d) {
         case 'presence': netApplyPresence(d); break;
         case 'call': rtcOnEvent(d); break;
         case 'error': {
-            if (d.id && netCtlPending[d.id]) {
-                const p = netCtlPending[d.id];
-                if (d.code === 'devices_changed' && ++p.tries <= 2) { E2E.peers.clear(); netFlushCtl(); } else delete netCtlPending[d.id];
+            if (d.id && netPending[d.id]) {
+                const p = netPending[d.id];
+                if (d.code === 'devices_changed' && ++p.tries <= 2) { E2E.peers.clear(); netPostNow(d.id); } else delete netPending[d.id];
                 break;
             }
             if (d.id && d.code === 'devices_changed') {   // a device was added/removed: refresh key lists and wrap again (once)
@@ -392,6 +410,7 @@ async function netIncoming(d) {
         if (findMsg(chat, d.id)) return;
         const o = await netOpen(d);
         if (o.undecryptable) return;
+        if (o.g || o.gc) { await rgOnIncoming(d, o, true); return; }
         if (o.ctl) { netApplyCtl(chat, o.ctl, true); return; }
         chat.messages.push(Object.assign({ id: d.id, text: o.text, sender: 'me', timestamp: d.ts, status: 'sent' }, netIncomingExtra(chat, o)));
         chat.hidden = false; touchChat(chat, d.ts); saveData(); renderSidebar();
@@ -402,6 +421,7 @@ async function netIncoming(d) {
     if (findMsg(chat, d.id)) { netSend2({ t: 'delivered', id: d.id }); return; }   // duplicate push
     if (chat.blocked) { netSend2({ t: 'delivered', id: d.id }); return; }
     const o = await netOpen(d);
+    if (o.g || o.gc) { if (!o.undecryptable) await rgOnIncoming(d, o, false); netSend2({ t: 'delivered', id: d.id }); return; }
     if (o.ctl) { netApplyCtl(chat, o.ctl, false); netSend2({ t: 'delivered', id: d.id }); return; }
     const extra = netIncomingExtra(chat, o);
     if (o.undecryptable) extra.undecryptable = true;
@@ -413,17 +433,41 @@ async function netIncoming(d) {
 
 // ---------- hooks used by app.js ----------
 const netSendTries = {};
+// ---------- low level: one encrypted envelope to one user, with retry bookkeeping ----------
+// Used for control messages and for every group fan-out (a group message is one envelope per member).
+const netPending = {};   // wireId -> { to, body, ts, mids, tries }
+function netPost(to, wireId, body, ts, mids) {
+    if (!netPending[wireId]) netPending[wireId] = { to, body, ts: ts || Date.now(), mids: mids || [], tries: 0 };
+    netPostNow(wireId);
+}
+async function netPostNow(wireId) {
+    const p = netPending[wireId];
+    if (!p || !NET.ready || !E2E.ready) return;             // netFlushCtl() sends it after (re)connecting
+    try {
+        const env = await e2eEncrypt(p.to, wireId, p.body);
+        const m = { t: 'send', id: wireId, to: p.to, ts: p.ts, enc: env };
+        if (p.mids.length) m.mids = p.mids;
+        netSend2(m);
+    } catch (e) {
+        delete netPending[wireId];
+        if (e.message === 'peer_has_no_keys' && !netPostNow.warned) { netPostNow.warned = true; showToast("Someone can't receive encrypted messages yet. They need to open DUBI once."); }
+    }
+}
+function netFlushCtl() { Object.keys(netPending).forEach(netPostNow); }
+
 // ---------- control messages (reactions, edits, delete for everyone) ----------
 // They travel inside the same end-to-end envelope as chat messages, so the server can't tell them apart.
-const netCtlPending = {};
-function netApplyCtl(chat, ctl, mine) {
+function netApplyCtl(chat, ctl, mine, fromUser) {
     const msg = findMsg(chat, ctl.target);
     if (!msg || msg.deleted) return;
+    const group = isGroup(chat);
+    const authored = mine ? msg.sender === 'me' : group ? (msg.sender === 'them' && msg.from === fromUser) : msg.sender === 'them';
     if (ctl.op === 'react') {
         const reactions = Object.assign({}, msg.reactions), who = mine ? 'me' : 'them';
         if (ctl.emoji) reactions[who] = ctl.emoji; else delete reactions[who];
+        if (group && !mine) { reactions.by = Object.assign({}, reactions.by); if (ctl.emoji) reactions.by[fromUser] = ctl.emoji; else delete reactions.by[fromUser]; }
         msg.reactions = reactions;
-    } else if (msg.sender !== (mine ? 'me' : 'them')) {
+    } else if (!authored) {
         return;                                              // only the author may edit or delete their own message
     } else if (ctl.op === 'edit') {
         if (msg.media || msg.contact || msg.poll || !ctl.text) return;
@@ -436,19 +480,14 @@ function netApplyCtl(chat, ctl, mine) {
     saveData(); renderSidebar();
     if (activeChatId === chat.id) renderMessages('keep');
 }
-async function netSendCtl(chat, ctl, id) {
+function netSendCtl(chat, ctl) {
     if (!NET.real || !chat || !chat.real) return;
-    id = id || newId();
-    const p = netCtlPending[id] || (netCtlPending[id] = { chat: chat.id, ctl, tries: 0 });
-    if (!NET.ready || !E2E.ready) return;                    // netFlushCtl() sends it after (re)connecting
-    try {
-        const env = await e2eEncrypt(chat.id, id, { ctl: p.ctl });
-        netSend2({ t: 'send', id, to: chat.id, ts: Date.now(), enc: env });
-    } catch (e) { delete netCtlPending[id]; if (e.message === 'peer_has_no_keys') showToast(`${chat.name} can't receive encrypted messages yet.`); }
+    if (isGroup(chat)) { if (!chat.left) rgFanout(chat, newId(), { ctl, g: { id: chat.id } }); return; }
+    netPost(chat.id, newId(), { ctl }, Date.now());
 }
-function netFlushCtl() { Object.keys(netCtlPending).forEach(id => { const p = netCtlPending[id], c = getChat(p.chat); if (c) netSendCtl(c, p.ctl, id); else delete netCtlPending[id]; }); }
 
 async function netSend(chat, msg) {
+    if (isGroup(chat)) { if (NET.ready && E2E.ready) rgSend(chat, msg); return; }
     if (!NET.ready) return;                    // flushPending() retries after reconnect
     if (!E2E.ready) { if (!netSend.warned) { netSend.warned = true; showToast(E2E.unavailable ? 'Encryption needs https:// or localhost' : 'Setting up encryption… your message will send in a moment'); } return; }
     wsChatOf[msg.id] = chat.id;
@@ -461,12 +500,14 @@ async function netSend(chat, msg) {
     }
 }
 function netChatViewed(chat) {
-    if (NET.real && NET.ready && chat && chat.real && isLookingAtApp()) netSend2({ t: 'read', with: chat.id });
+    if (!(NET.real && NET.ready && chat && chat.real && isLookingAtApp())) return;
+    if (isGroup(chat)) { rgMarkRead(chat); return; }
+    netSend2({ t: 'read', with: chat.id });
 }
 let typingSentAt = 0, typingOffTimer = null;
 function netTypingInput() {
     const chat = getActiveChat();
-    if (!NET.real || !chat || !chat.real || !NET.ready) return;
+    if (!NET.real || !chat || !chat.real || isGroup(chat) || !NET.ready) return;
     const on = $('messageInput').value.length > 0;
     clearTimeout(typingOffTimer);
     if (!on) { netSend2({ t: 'typing', to: chat.id, on: false }); typingSentAt = 0; return; }
@@ -682,5 +723,5 @@ function netResumeUploads() {
 // server-side blocking: tell the server who I blocked so it stops delivery, presence, typing and calls itself
 function netPushBlocks() {
     if (!NET.real) return;
-    netApi('PUT', '/api/blocks', { ids: chats.filter(c => c.real && c.blocked).map(c => c.id) }).catch(() => {});
+    netApi('PUT', '/api/blocks', { ids: chats.filter(c => c.real && !isGroup(c) && c.blocked).map(c => c.id) }).catch(() => {});
 }

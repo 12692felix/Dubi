@@ -272,9 +272,11 @@ function handleDelivered(ws, d) {
 }
 function handleRead(ws, d) {
     const me = ws.user, other = d.with;
+    const only = Array.isArray(d.ids) ? new Set(d.ids.slice(0, 300)) : null;   // group chats mark only that group's messages as read
     let changed = false;
     Object.values(db.messages).forEach(m => {
         if (m.from !== other || m.to !== me.id || m.status === 'read' || m.blocked) return;
+        if (only && !only.has(m.id)) return;
         m.status = 'read'; m.receipt = !!me.privacy.readReceipts; changed = true;
         sendTo(other, { t: 'status', id: m.id, status: m.receipt ? 'read' : 'delivered' });
     });
@@ -448,6 +450,13 @@ route('GET', /^\/api\/users\/lookup$/, async (req, res, a, m, url) => {
     if (!u) return json(res, 404, { error: 'not_on_dubi' });
     json(res, 200, { user: publicUser(u), presence: presenceFor(a.user, u) });
 });
+// names/phones of group members (ids are unguessable random strings; numbers are shared inside groups, as in any messenger)
+route('POST', /^\/api\/users\/batch$/, async (req, res, a) => {
+    const b = await readBody(req);
+    if (!Array.isArray(b.ids) || b.ids.length > 40) return json(res, 400, { error: 'bad_request' });
+    if (!limit('lookup:' + a.user.id, LOOKUP_MAX * 10, 3600000)) return json(res, 429, { error: 'too_many_lookups' });
+    json(res, 200, { users: b.ids.filter(i => typeof i === 'string' && db.users[i]).map(i => publicUser(db.users[i])) });
+});
 // public keys for end-to-end encryption: one per device (= session). The server only ever stores PUBLIC keys.
 const B64U = /^[A-Za-z0-9_-]{43}$/;
 route('POST', /^\/api\/keys$/, async (req, res, a) => {
@@ -612,7 +621,7 @@ wss.on('connection', ws => {
     ws.on('message', raw => {
         const now = Date.now();
         if (now - ws.bucket.t > 10000) ws.bucket = { n: 0, t: now };
-        if (++ws.bucket.n > 200) return ws.close(4429, 'rate_limited');
+        if (++ws.bucket.n > 600) return ws.close(4429, 'rate_limited');   // a group message is one send per member, plus acks
         let d; try { d = JSON.parse(raw.toString()); } catch (e) { return; }
         if (!d || typeof d !== 'object') return;
         if (!db.sessions[ws.sessionId]) return ws.close(4401, 'session_revoked');

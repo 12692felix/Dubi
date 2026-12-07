@@ -758,7 +758,7 @@ function hasReactions(msg) {
 }
 
 function reactionsHtml(msg) {
-    const list = [msg.reactions.me, msg.reactions.them].filter(Boolean);
+    const list = [msg.reactions.me].concat(msg.reactions.by ? Object.values(msg.reactions.by) : [msg.reactions.them]).filter(Boolean);
     const unique = [...new Set(list)];
     const count = list.length > 1 ? `<span class="reaction-count">${list.length}</span>` : '';
     return `<div class="reactions" title="Reactions">${unique.join('')}${count}</div>`;
@@ -983,7 +983,7 @@ function sendMessage() {
     renderSidebar();
     playSound('out');
 
-    if (chat.real) netStopTyping(chat.id);
+    if (chat.real && !isGroup(chat)) netStopTyping(chat.id);
     dispatchMessage(chat.id, msg.id, { reply: true });
 }
 
@@ -1763,6 +1763,7 @@ function updateSelectHeader() {
 // 12b. CHAT ACTIONS (archive, mute, pin, block, clear, delete, export)
 // ------------------------------------------
 function afterChatChange(chat) {
+    if (chat.real && isGroup(chat)) rgPublishSoon(chat);   // real groups: tell the other members
     refreshInfoDrawer();
     saveData();
     renderSidebar();
@@ -2627,7 +2628,7 @@ function setupMessageActions() {
             anchor: e.currentTarget, alignRight: true,
             items: [
                 { label: 'New group', action: openNewGroupFlow },
-                { label: 'Join group via link', action: openJoinByLinkModal },
+                ...(NET.real ? [] : [{ label: 'Join group via link', action: openJoinByLinkModal }]),
                 { label: 'Starred messages', action: openStarred },
                 { label: 'Settings', action: openSettings },
                 { label: 'Log out', danger: true, action: confirmLogout }

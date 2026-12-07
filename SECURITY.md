@@ -27,8 +27,15 @@
 - Data on the device itself (localStorage chat cache, auth tokens) is plaintext at rest. Use a device lock.
   XSS would be the main client threat; the CSP is the safety net.
 - A device added later cannot read old messages unless a backup is restored. Adding a device changes the security code.
-- Groups, status and polls are still local-only for real accounts and not E2E. Reactions, edits and delete-for-everyone are end-to-end encrypted, but "delete for everyone" is a request to the other person's app: it can't erase a copy they already saved, screenshotted or backed up, and the encrypted original stays on the server until your data is purged.
+- Status and polls are still local-only for real accounts and not E2E. Reactions, edits and delete-for-everyone are end-to-end encrypted, but "delete for everyone" is a request to the other person's app: it can't erase a copy they already saved, screenshotted or backed up, and the encrypted original stays on the server until your data is purged.
 - OTP is printed to the server console (no SMS provider): real deployments need one, plus CAPTCHA/abuse controls.
+
+## Groups (real accounts)
+- The server has no concept of a group. Members keep a roster and admins sync it with encrypted snapshots; every group message is sent as a separate end-to-end envelope to each member (max 24 members).
+- Because the server only sees one-to-one envelopes, it can't read group names, rosters or text. It can still infer a group exists from who receives messages at the same moment.
+- Only admins can change the roster, name, description, roles or "who can send"; receivers verify this themselves and ignore forged snapshots, forged edits/deletes and messages from non-members.
+- Weaker than a messenger with sender keys: every member is trusted to follow the rules for their own copy. A removed member keeps everything they already received, and a malicious admin can add anyone. Members also learn each other's numbers.
+- Not yet for groups: calls, typing indicator, invite links, per-group disappearing messages.
 
 ## Before going live
 1. Serve only over HTTPS and set `DUBI_HTTPS=1`; if behind a proxy set `DUBI_TRUST_PROXY=1`.
