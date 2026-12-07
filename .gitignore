@@ -1,0 +1,14 @@
+# Runtime data: accounts, phone numbers, sessions, the token-signing secret, encrypted messages, uploads.
+# Never commit these.
+data/
+server/data/
+db.json
+*.db.json
+media/
+
+# dependencies / secrets / backups
+node_modules/
+.env
+.env.*
+*.dubibak
+*.log
