@@ -796,7 +796,7 @@ function sendPoll(chatId, question, options, multi) {
     const msg = queueOutgoing(chat, { poll: { question, options, multi } });
     finishQueue(chat);
     dispatchMessage(chatId, msg.id, { reply: false });
-    later(() => contactVotes(chatId, msg.id), rand(3000, 6000));
+    if (!chat.real) later(() => contactVotes(chatId, msg.id), rand(3000, 6000));
 }
 
 // The fake contact answers your poll
@@ -824,6 +824,7 @@ function votePoll(msgId, optId) {
     else if (!opt.voters.includes('me')) opt.voters.push('me');
     saveData();
     renderMessages('keep');
+    if (chat.real) netSendCtl(chat, { op: 'vote', target: msgId, opts: msg.poll.options.filter(o => o.voters.includes('me')).map(o => o.id) });
 }
 
 // ---------- contact cards ----------

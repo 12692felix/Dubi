@@ -1,6 +1,6 @@
 // DUBI service worker: lets the app shell open offline. Never touches the API, sockets or media.
-const VERSION = 'dubi-shell-v15';
-const SHELL = ['./', 'index.html', 'style.css', 'net.js', 'crypto.js', 'media.js', 'panels.js', 'groups.js', 'rgroups.js', 'status.js', 'calls.js', 'rtc.js', 'app.js', 'a11y.js', 'pwa.js', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png'];
+const VERSION = 'dubi-shell-v16';
+const SHELL = ['./', 'index.html', 'style.css', 'net.js', 'crypto.js', 'media.js', 'panels.js', 'groups.js', 'rgroups.js', 'status.js', 'rstatus.js', 'calls.js', 'rtc.js', 'app.js', 'a11y.js', 'pwa.js', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', (e) => {
     e.waitUntil(caches.open(VERSION).then(c => Promise.all(SHELL.map(u => c.add(u).catch(() => null)))).then(() => self.skipWaiting()));

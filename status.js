@@ -161,7 +161,7 @@ function addPost(fields) {
 
 // Contacts who are allowed to see your status (privacy setting)
 function allowedViewers() {
-    const all = chats.filter(c => c.type !== 'group' && !c.blocked);
+    const all = chats.filter(c => c.type !== 'group' && !c.blocked && !c.groupOnly);
     const { mode, list } = status.privacy;
     if (mode === 'except') return all.filter(c => !list.includes(c.id));
     if (mode === 'only') return all.filter(c => list.includes(c.id));
@@ -169,6 +169,7 @@ function allowedViewers() {
 }
 
 function scheduleViews(post) {
+    if (NET.real) return;                       // real views come from real people
     allowedViewers().forEach(c => {
         if (Math.random() < 0.7) later(() => addView(post.id, c.id), rand(3000, 15000));
     });
@@ -297,7 +298,8 @@ async function submitStatus() {
     if (sc.mode === 'text') {
         const text = $('scText').value.trim().slice(0, STATUS_MAX_TEXT);
         if (!text) return;
-        addPost({ kind: 'text', text, bg: STATUS_BGS[sc.bg], font: sc.font });
+        const tp = addPost({ kind: 'text', text, bg: STATUS_BGS[sc.bg], font: sc.font });
+        if (NET.real) rsPublish(tp);
     } else {
         const caption = $('scCaption').value.trim();
         let posted = 0;
@@ -310,7 +312,8 @@ async function submitStatus() {
                 }
                 if (prepared.kind !== 'image' && prepared.kind !== 'video') { showToast(`${it.file.name} can't be posted`); continue; }
                 await putBlob(prepared.id, prepared.blob);
-                addPost({ kind: prepared.kind, mediaId: prepared.id, thumb: prepared.thumb, w: prepared.w, h: prepared.h, duration: prepared.duration || 0, caption });
+                const mp = addPost({ kind: prepared.kind, mediaId: prepared.id, thumb: prepared.thumb, w: prepared.w, h: prepared.h, duration: prepared.duration || 0, caption });
+                if (NET.real) rsPublish(mp, prepared.blob);
                 posted++;
             } catch (e) { console.error(e); showToast(`Couldn't post ${it.file.name}`); }
         }
@@ -407,6 +410,7 @@ function showPost() {
 
     // seen + footer
     if (owner !== 'me' && !p.seen) { p.seen = true; saveStatus(); renderStatusList(); }
+    if (owner !== 'me' && NET.real) rsSendView(p);
     renderViewerFooter();
     sv.timer = setInterval(tickViewer, 50);
 }
@@ -506,6 +510,8 @@ function confirmDeletePost() {
 }
 
 function deletePost(id) {
+    const gone = status.posts.find(p => p.id === id);
+    if (NET.real && gone && gone.owner === 'me') rsDelete(gone);
     status.posts = status.posts.filter(p => p.id !== id);
     saveStatus();
     sv.posts = postsOf('me');

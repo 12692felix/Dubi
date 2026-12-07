@@ -49,4 +49,5 @@ Only the sender and the people a message was sent to can download a file. Back u
 Work between real accounts. They are sent as control messages inside the normal encrypted envelope (the server can't tell them from chat messages), only the author can edit or delete a message, and they reach your other devices and offline recipients.
 
 ## Real groups (Phase 15)
+- Phase 16: real status updates (text, photo, video, views, delete) and polls for real accounts.
 Create groups with real contacts (up to 24 people): names, admins, add/remove members, leave, announcement-only mode, reactions, edits, delete-for-everyone, photos and files. Everything is end-to-end encrypted; see SECURITY.md for how it works and its limits.

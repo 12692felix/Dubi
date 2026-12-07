@@ -184,7 +184,7 @@ async function netAddContact(name, phone) {   // used by "New contact" in real m
     try { d = await netApi('GET', '/api/users/lookup?phone=' + encodeURIComponent(phone)); }
     catch (e) { throw new Error(e.message === 'not_on_dubi' ? 'That number isn\'t on DUBI' : e.message === 'invalid_phone' ? 'Enter the number with the country code' : 'Could not reach the server'); }
     if (d.user.id === NET.auth.user.id) throw new Error('That\'s your own number');
-    const c = netEnsureChat(d.user);
+    const c = netEnsureChat(d.user); c.groupOnly = false;
     c.name = name || d.user.name; c.phone = d.user.phone;
     netApplyPresence(d.presence);
     saveData();
@@ -252,10 +252,42 @@ function netCleanBody(b) {
             out.gc = { op: 'snap', id: gc.id, v: gc.v, name: str(gc.name, 25) || 'Group', desc: txt(gc.desc, 500), sendMessages: gc.sendMessages === 'admins' ? 'admins' : 'all', members };
         }
     }
+    const pl = b && b.poll;
+    if (pl && typeof pl === 'object' && Array.isArray(pl.opts) && pl.opts.length >= 2 && pl.opts.length <= 12) {
+        const ids = new Set(), opts = [];
+        for (const o of pl.opts) {
+            const id = o && typeof o.id === 'string' && /^[\w.-]{1,40}$/.test(o.id) ? o.id : '', text = str(o && o.text, 100);
+            if (!id || !text || ids.has(id)) { opts.length = 0; break; }
+            ids.add(id); opts.push({ id, text });
+        }
+        const q = str(pl.q, 200);
+        if (opts.length >= 2 && q) out.poll = { q, opts, multi: !!pl.multi };
+    }
+    const SID = /^[\w.-]{4,64}$/;
+    const st = b && b.st;       // a status update (story) posted by a contact
+    if (st && typeof st === 'object' && SID.test(st.id || '') && ['text', 'image', 'video'].includes(st.kind)) {
+        const s = { id: st.id, kind: st.kind, ts: num(st.ts, 0, 4e12) || Date.now() };
+        if (st.kind === 'text') { s.text = txt(st.text, 700); s.bg = /^#[0-9a-f]{6}$/i.test(st.bg || '') ? st.bg : '#d32f2f'; s.font = Math.min(5, Math.max(0, Math.round(num(st.font, 0, 5) || 0))); if (s.text.trim()) out.st = s; }
+        else if (st.media && typeof st.media === 'object') {
+            const m = st.media, ok = typeof m.mid === 'string' && /^[A-Za-z0-9_-]{6,64}$/.test(m.mid) && typeof m.key === 'string' && /^[A-Za-z0-9+\/=_-]{20,64}$/.test(m.key) && typeof m.iv === 'string' && /^[A-Za-z0-9+\/=_-]{8,32}$/.test(m.iv);
+            if (ok) {
+                s.caption = txt(st.caption, 700);
+                s.media = { mid: m.mid, key: m.key, iv: m.iv, size: num(m.size, 0, 1e10) || 0, w: Math.round(num(m.w, 0, 20000) || 0), h: Math.round(num(m.h, 0, 20000) || 0), duration: num(m.duration, 0, 86400) || 0 };
+                const mm = String(m.mime || '').toLowerCase(); s.media.mime = new RegExp('^' + st.kind + '/[a-z0-9.+-]{1,60}$').test(mm) && !/svg|xml|html/.test(mm) ? mm : 'application/octet-stream';
+                if (typeof m.thumb === 'string' && m.thumb.length <= 24000 && /^data:image\/jpeg;base64,[A-Za-z0-9+\/=]+$/.test(m.thumb)) s.media.thumb = m.thumb;
+                out.st = s;
+            }
+        }
+    }
+    if (b && b.sd && typeof b.sd === 'object' && SID.test(b.sd.id || '')) out.sd = { id: b.sd.id };      // status deleted
+    if (b && b.sv && typeof b.sv === 'object' && SID.test(b.sv.id || '')) out.sv = { id: b.sv.id };      // I viewed your status
     const c = b && b.ctl;       // control message: react / edit / delete-for-everyone aimed at an earlier message
-    if (c && typeof c === 'object' && typeof c.target === 'string' && c.target.length <= 64 && ['react', 'edit', 'del'].includes(c.op)) {
+    if (c && typeof c === 'object' && typeof c.target === 'string' && c.target.length <= 64 && ['react', 'edit', 'del', 'vote'].includes(c.op)) {
         out.ctl = { op: c.op, target: c.target };
         if (c.op === 'react') out.ctl.emoji = str(c.emoji, 16);
+        if (c.op === 'vote') {
+            out.ctl.opts = Array.isArray(c.opts) ? c.opts.filter(i => typeof i === 'string' && /^[\w.-]{1,40}$/.test(i)).slice(0, 12) : [];
+        }
         if (c.op === 'edit') { out.ctl.text = txt(c.text, 8000); if (!out.ctl.text.trim()) delete out.ctl; }
     }
     return out;
@@ -277,7 +309,7 @@ async function netSync() {
         if (!mine && m.status === 'sent') continue;          // the socket will push it
         const o = await netOpen(m);
         if (mine && o.undecryptable) continue;
-        if ((o.g || o.gc) && !o.undecryptable) { await rgOnIncoming(m, o, mine, { quiet: true, seen: m.status === 'read' }); if (!mine && m.status !== 'read') netSend2({ t: 'delivered', id: m.id }); changed = true; continue; }
+        if ((o.g || o.gc || o.st || o.sd || o.sv) && !o.undecryptable) { await rgOnIncoming(m, o, mine, { quiet: true, seen: m.status === 'read' }); if (!mine && m.status !== 'read') netSend2({ t: 'delivered', id: m.id }); changed = true; continue; }
         if (o.ctl) { netApplyCtl(chat, o.ctl, mine); if (!mine) netSend2({ t: 'delivered', id: m.id }); changed = true; continue; }
         const msg = Object.assign({ id: m.id, text: o.text, sender: mine ? 'me' : 'them', timestamp: m.ts, status: mine ? m.status : 'read' }, netIncomingExtra(chat, o));
         if (o.undecryptable) msg.undecryptable = true;
@@ -410,7 +442,7 @@ async function netIncoming(d) {
         if (findMsg(chat, d.id)) return;
         const o = await netOpen(d);
         if (o.undecryptable) return;
-        if (o.g || o.gc) { await rgOnIncoming(d, o, true); return; }
+        if (o.g || o.gc || o.st || o.sd || o.sv) { await rgOnIncoming(d, o, true); return; }
         if (o.ctl) { netApplyCtl(chat, o.ctl, true); return; }
         chat.messages.push(Object.assign({ id: d.id, text: o.text, sender: 'me', timestamp: d.ts, status: 'sent' }, netIncomingExtra(chat, o)));
         chat.hidden = false; touchChat(chat, d.ts); saveData(); renderSidebar();
@@ -421,8 +453,9 @@ async function netIncoming(d) {
     if (findMsg(chat, d.id)) { netSend2({ t: 'delivered', id: d.id }); return; }   // duplicate push
     if (chat.blocked) { netSend2({ t: 'delivered', id: d.id }); return; }
     const o = await netOpen(d);
-    if (o.g || o.gc) { if (!o.undecryptable) await rgOnIncoming(d, o, false); netSend2({ t: 'delivered', id: d.id }); return; }
+    if (o.g || o.gc || o.st || o.sd || o.sv) { if (!o.undecryptable) await rgOnIncoming(d, o, false); netSend2({ t: 'delivered', id: d.id }); return; }
     if (o.ctl) { netApplyCtl(chat, o.ctl, false); netSend2({ t: 'delivered', id: d.id }); return; }
+    chat.groupOnly = false;
     const extra = netIncomingExtra(chat, o);
     if (o.undecryptable) extra.undecryptable = true;
     receiveMessage(chat.id, o.text, Object.assign({ id: d.id, timestamp: d.ts }, extra));
@@ -467,6 +500,11 @@ function netApplyCtl(chat, ctl, mine, fromUser) {
         if (ctl.emoji) reactions[who] = ctl.emoji; else delete reactions[who];
         if (group && !mine) { reactions.by = Object.assign({}, reactions.by); if (ctl.emoji) reactions.by[fromUser] = ctl.emoji; else delete reactions.by[fromUser]; }
         msg.reactions = reactions;
+    } else if (ctl.op === 'vote') {
+        if (!msg.poll) return;
+        const who = mine ? 'me' : group ? fromUser : 'them', ok = new Set(msg.poll.options.map(o => o.id));
+        let pick = (ctl.opts || []).filter(i => ok.has(i)); if (!msg.poll.multi) pick = pick.slice(0, 1);
+        msg.poll.options.forEach(o => { o.voters = o.voters.filter(v => v !== who); if (pick.includes(o.id)) o.voters.push(who); });
     } else if (!authored) {
         return;                                              // only the author may edit or delete their own message
     } else if (ctl.op === 'edit') {
@@ -488,6 +526,7 @@ function netSendCtl(chat, ctl) {
 
 async function netSend(chat, msg) {
     if (isGroup(chat)) { if (NET.ready && E2E.ready) rgSend(chat, msg); return; }
+    chat.groupOnly = false;
     if (!NET.ready) return;                    // flushPending() retries after reconnect
     if (!E2E.ready) { if (!netSend.warned) { netSend.warned = true; showToast(E2E.unavailable ? 'Encryption needs https:// or localhost' : 'Setting up encryption… your message will send in a moment'); } return; }
     wsChatOf[msg.id] = chat.id;
@@ -578,6 +617,7 @@ function netBody(msg) {
         b.media = msg.media.map(m => ({ mid: m.mid, key: m.key, iv: m.iv, kind: m.kind, name: m.name, mime: m.mime, size: m.size, w: m.w, h: m.h, duration: m.duration, peaks: m.peaks, thumb: m.thumb }));
     }
     if (msg.contact) b.contact = { name: msg.contact.name, phone: msg.contact.phone };
+    if (msg.poll) b.poll = { q: msg.poll.question, multi: !!msg.poll.multi, opts: msg.poll.options.map(o => ({ id: o.id, text: o.text })) };
     if (msg.replyTo && !String(msg.replyTo.id).startsWith('status:')) b.reply = { id: msg.replyTo.id, text: String(msg.replyTo.text || '').slice(0, 200) };
     return b;
 }
@@ -593,6 +633,7 @@ function netIncomingExtra(chat, d) {
         });
     }
     if (d.contact) x.contact = d.contact;
+    if (d.poll) x.poll = { question: d.poll.q, multi: d.poll.multi, options: d.poll.opts.map(o => ({ id: o.id, text: o.text, voters: [] })) };
     if (d.reply) { const orig = findMsg(chat, d.reply.id); x.replyTo = { id: d.reply.id, sender: orig ? orig.sender : 'them', text: d.reply.text }; }
     return x;
 }
@@ -606,6 +647,10 @@ async function netFreshToken() {
 function netFindMediaItem(id) {
     if (netMediaIndex.has(id)) return netMediaIndex.get(id);
     for (const c of chats) for (const m of c.messages) for (const it of (m.media || [])) if (it.id === id && it.mid) { netMediaIndex.set(id, it); return it; }
+    if (typeof status !== 'undefined') {       // a contact's status update
+        const p = status.posts.find(x => x.mediaId === id && x.mid);
+        if (p) { const it = { id, mid: p.mid, key: p.key, iv: p.iv, kind: p.kind, mime: p.mime, size: p.size, name: 'status' }; netMediaIndex.set(id, it); return it; }
+    }
     return null;
 }
 function netSafeMime(it) {

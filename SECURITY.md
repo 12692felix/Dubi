@@ -49,3 +49,11 @@ CSP/headers; no inline execution (injected handlers and scripts blocked); XSS in
 no plaintext on server; tamper/replay/forged-sender rejection; stranger key wraps and IDOR refused;
 multi-device and key-change flow; blocking; backup round trip and wrong passphrase; logout key deletion;
 refresh reuse; WS origin; rate limits; demo mode.
+
+## Status updates and polls (real accounts)
+
+- A status update is sent as one end-to-end encrypted envelope per allowed contact (respecting your privacy mode; blocked contacts and people who are only group members are never included). The server sees nothing but ciphertext and routing.
+- Photos/videos are encrypted on your device, uploaded once, and the key travels only inside each envelope.
+- Views are small encrypted messages back to the poster, sent only if read receipts are on. Deleting sends an encrypted delete notice; only the original poster's notice is honoured.
+- Receivers drop updates older than 24h, duplicates, and anything with hostile media metadata (mime and ids are sanitised).
+- Poll votes are encrypted control messages carrying your full selection; receivers attribute votes to the verified sender, so nobody can vote for someone else.

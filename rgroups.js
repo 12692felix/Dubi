@@ -84,6 +84,7 @@ function rgMarkRead(chat) {                 // I'm looking at the group: tell ea
 async function rgOnIncoming(d, o, mine, opt) {
     opt = opt || {};
     const sender = mine ? rgMe() : d.from;
+    if (o.st || o.sd || o.sv) { rsOnIncoming(d, o, mine, sender); return; }
     if (o.gc) { await rgApplyMgmt(sender, o.gc, d.ts, mine); return; }
     const g = o.g, chat = getChat(g.id);
     if (!chat || !rgIsReal(chat)) return;
@@ -117,8 +118,8 @@ async function rgOnIncoming(d, o, mine, opt) {
 async function rgKnowUsers(ids) {
     const unknown = ids.filter(i => i !== rgMe() && !getChat(i));
     if (!unknown.length) return;
-    try { const r = await netApi('POST', '/api/users/batch', { ids: unknown }); (r.users || []).forEach(u => netEnsureChat(u)); } catch (e) { /* names fall back to "Unknown" */ }
-    unknown.forEach(i => { if (!getChat(i)) netEnsureChat({ id: i, name: 'Unknown', phone: '' }); });
+    try { const r = await netApi('POST', '/api/users/batch', { ids: unknown }); (r.users || []).forEach(u => { const had = getChat(u.id); const c = netEnsureChat(u); if (!had) c.groupOnly = true; }); } catch (e) { /* names fall back to "Unknown" */ }
+    unknown.forEach(i => { if (!getChat(i)) netEnsureChat({ id: i, name: 'Unknown', phone: '' }).groupOnly = true; });
 }
 
 function rgEnsureAdmin(chat) {              // same rule on every device, so no extra messages are needed
