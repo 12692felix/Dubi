@@ -388,6 +388,7 @@ function openNotificationSettings() {
                 settings.notifications = v; saveSettings();
                 if (v && 'Notification' in window && Notification.permission === 'default') enableNotifications();
                 if (v && 'Notification' in window && Notification.permission === 'denied') showToast('Notifications are blocked in your browser settings');
+                if (typeof netPushSync === 'function') netPushSync();
                 updateNotifBanner();
             }));
         body.appendChild(toggleRow('Show previews', 'If turned off, notifications only say "New message".', settings.previews,

@@ -57,3 +57,12 @@ refresh reuse; WS origin; rate limits; demo mode.
 - Views are small encrypted messages back to the poster, sent only if read receipts are on. Deleting sends an encrypted delete notice; only the original poster's notice is honoured.
 - Receivers drop updates older than 24h, duplicates, and anything with hostile media metadata (mime and ids are sanitised).
 - Poll votes are encrypted control messages carrying your full selection; receivers attribute votes to the verified sender, so nobody can vote for someone else.
+
+## Push notifications and SMS login codes
+
+- **Push carries no content.** Messages are end-to-end encrypted, so the server cannot read them and never puts text, names or counts in a push. It sends an empty, VAPID-signed wake-up; the app's service worker shows a generic "DUBI – New message". Nothing is sent to devices that are already connected, and wake-ups are throttled per device.
+- A push subscription belongs to one login session: logging out, revoking the device, or a 404/410 from the push service deletes it.
+- The push endpoint is supplied by the client, so the server only accepts public https endpoints (no localhost, private/link-local addresses, credentials in the URL, or non-443 ports) and re-checks DNS before every send, to prevent SSRF.
+- **SMS codes** are sent by Twilio or Africa's Talking, chosen with `DUBI_SMS_PROVIDER`. Credentials come only from environment variables. Codes are never logged when a provider is set, and a provider failure is hidden from the caller so numbers can't be enumerated.
+- With `NODE_ENV=production` the server refuses to start without an SMS provider (override only with `DUBI_ALLOW_CONSOLE_OTP=1`), so codes can't silently end up in a log.
+- Limitation: the server can't see which chats you muted, so a muted chat can still cause a generic wake-up.

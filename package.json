@@ -4,7 +4,7 @@
   "private": true,
   "description": "DUBI backend: phone/OTP auth, JWT sessions, REST + WebSocket messaging",
   "main": "server.js",
-  "scripts": { "start": "node server.js" },
+  "scripts": { "start": "node server.js", "preflight": "node preflight.js" },
   "engines": { "node": ">=18" },
   "dependencies": { "ws": "^8.18.0" }
 }

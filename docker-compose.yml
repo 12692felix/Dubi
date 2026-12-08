@@ -7,8 +7,17 @@ services:
       DUBI_HTTPS: "1"            # sends HSTS
       DUBI_TRUST_PROXY: "1"      # real client IPs for rate limits (Caddy sets X-Forwarded-For)
       DUBI_REQUIRE_E2EE: "1"
-      # DUBI_TURN_URL: "turn:${DUBI_DOMAIN}:3478"   # calls across strict NATs need a TURN server (see README)
-      # DUBI_TURN_SECRET: "change-me"
+      DUBI_SMS_PROVIDER: ${DUBI_SMS_PROVIDER:-}
+      TWILIO_ACCOUNT_SID: ${TWILIO_ACCOUNT_SID:-}
+      TWILIO_AUTH_TOKEN: ${TWILIO_AUTH_TOKEN:-}
+      TWILIO_FROM: ${TWILIO_FROM:-}
+      AT_USERNAME: ${AT_USERNAME:-}
+      AT_API_KEY: ${AT_API_KEY:-}
+      AT_SENDER_ID: ${AT_SENDER_ID:-}
+      DUBI_ALLOW_CONSOLE_OTP: ${DUBI_ALLOW_CONSOLE_OTP:-0}
+      DUBI_PUSH_SUBJECT: ${DUBI_PUSH_SUBJECT:-mailto:admin@localhost}
+      DUBI_TURN_URL: ${DUBI_TURN_URL:-}
+      DUBI_TURN_SECRET: ${DUBI_TURN_SECRET:-}
     volumes:
       - dubi-data:/data
     expose: ["3000"]

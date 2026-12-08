@@ -37,6 +37,14 @@ const TURN_SECRET = process.env.DUBI_TURN_SECRET || '';    // coturn static-auth
 const store = openStore(DB_FILE);
 const db = store.db;
 db.media = db.media || {};   // id -> {id, owner, size, mime, ts, allowed:[userIds]}
+const sms = require('./sms').createSms(process.env);
+if (!sms.real && process.env.NODE_ENV === 'production' && !process.env.DUBI_FIXED_OTP && process.env.DUBI_ALLOW_CONSOLE_OTP !== '1') {
+    console.error('Refusing to start: NODE_ENV=production but no SMS provider is set (DUBI_SMS_PROVIDER). Login codes would only be printed in the log.'); process.exit(1);
+}
+const push = require('./push');
+push.ensureKeys(db);
+const PUSH_LOCAL = process.env.DUBI_PUSH_ALLOW_LOCAL === '1';          // tests only: lets the push endpoint be http://127.0.0.1
+const PUSH_SUBJECT = process.env.DUBI_PUSH_SUBJECT || 'mailto:admin@localhost';
 const otp = A.createOtpManager({ fixed: process.env.DUBI_FIXED_OTP, maxRequests: +process.env.DUBI_OTP_MAX || 5 });
 
 // ---------- helpers ----------
@@ -219,6 +227,20 @@ function checkEnvelope(env, me, to, sid) {
     return { enc: { v: 1, from: sid, iv: env.iv, ct: env.ct, keys } };
 }
 
+// Wake sleeping devices (push subscribed, no open socket). No content is sent: the app shows a generic "New message".
+const lastPush = new Map();
+function wakeDevices(userId, urgency) {
+    Object.values(db.sessions).forEach(s => {
+        if (s.userId !== userId || !s.push) return;
+        const set = sockets.get(userId);
+        if (set && [...set].some(w => w.sessionId === s.id && w.readyState === 1)) return;   // already connected: gets it live
+        const now = Date.now(); if (now - (lastPush.get(s.id) || 0) < (+process.env.DUBI_PUSH_GAP_MS || 4000)) return;
+        lastPush.set(s.id, now);
+        push.sendWake(db, s.push.endpoint, { allowLocal: PUSH_LOCAL, subject: PUSH_SUBJECT, urgency: urgency || 'normal', ttl: urgency === 'high' ? 45 : 86400 }).then(r => {
+            if (r === 'gone' && db.sessions[s.id]) { delete db.sessions[s.id].push; store.save(); }
+        });
+    });
+}
 function handleSend(ws, d) {
     const me = ws.user;
     const id = clean(d.id, 64), to = d.to;
@@ -262,7 +284,7 @@ function handleSend(ws, d) {
     store.save();
     ws.send(JSON.stringify({ t: 'ack', id, status: 'sent' }));
     sendMsgTo(me.id, m, { mine: true, toUser: publicUser(db.users[to]) }, ws);   // mirror to my other devices
-    if (!blocked) sendMsgTo(to, m);
+    if (!blocked) { sendMsgTo(to, m); wakeDevices(to); }
 }
 function handleDelivered(ws, d) {
     const m = db.messages[d.id];
@@ -328,6 +350,7 @@ function handleCall(ws, d) {
             c.ringTimer = setTimeout(() => finalizeCall(c, 'missed'), UNREACHABLE_MS); return;
         }
         userCall.set(me.id, id); userCall.set(to, id);
+        wakeDevices(to, 'high');
         if (!isOnline(to)) { c.ringTimer = setTimeout(() => finalizeCall(c, 'missed'), UNREACHABLE_MS); return; }
         callMsg(to, { op: 'invite', callId: id, from: me.id, fromUser: userBrief(me.id), kind });
         callMsg(me.id, { op: 'ringing', callId: id });
@@ -384,7 +407,7 @@ route('POST', /^\/api\/auth\/request-otp$/, async (req, res) => {
     if (!limit('otp:' + clientIp(req), AUTH_IP_MAX, 600000)) return json(res, 429, { error: 'too_many_requests' });
     const r = otp.request(phone);
     if (r.error) return json(res, 429, { error: r.error });
-    console.log(`[OTP] ${phone} -> ${r.code}   (demo: printed here instead of sent by SMS)`);
+    sms.send(phone, r.code).catch(e => console.error('[SMS] could not send a code:', e.message));   // never reveal failures to the caller (no enumeration)
     json(res, 200, { ok: true });     // same answer for new and existing numbers: no account enumeration
 });
 route('POST', /^\/api\/auth\/verify-otp$/, async (req, res) => {
@@ -420,6 +443,13 @@ route('POST', /^\/api\/auth\/refresh$/, async (req, res) => {
 route('POST', /^\/api\/auth\/logout$/, async (req, res, a) => {
     revokeSession(a.session.id); json(res, 200, { ok: true });
 });
+route('GET', /^\/api\/push\/key$/, async (req, res) => json(res, 200, { key: db.vapid.pub }));
+route('POST', /^\/api\/push\/subscribe$/, async (req, res, a) => {
+    const b = await readBody(req);
+    if (typeof b.endpoint !== 'string' || !(await push.endpointOk(b.endpoint, PUSH_LOCAL))) return json(res, 400, { error: 'bad_endpoint' });
+    a.session.push = { endpoint: b.endpoint, at: Date.now() }; store.save(); json(res, 200, { ok: true });
+});
+route('DELETE', /^\/api\/push\/subscribe$/, async (req, res, a) => { delete a.session.push; store.save(); json(res, 200, { ok: true }); });
 route('GET', /^\/api\/me$/, async (req, res, a) => json(res, 200, { user: selfUser(a.user) }));
 route('PATCH', /^\/api\/me$/, async (req, res, a) => {
     const b = await readBody(req), u = a.user;

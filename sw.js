@@ -1,5 +1,5 @@
 // DUBI service worker: lets the app shell open offline. Never touches the API, sockets or media.
-const VERSION = 'dubi-shell-v16';
+const VERSION = 'dubi-shell-v17';
 const SHELL = ['./', 'index.html', 'style.css', 'net.js', 'crypto.js', 'media.js', 'panels.js', 'groups.js', 'rgroups.js', 'status.js', 'rstatus.js', 'calls.js', 'rtc.js', 'app.js', 'a11y.js', 'pwa.js', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', (e) => {
@@ -19,4 +19,18 @@ self.addEventListener('fetch', (e) => {
             return res;
         }).catch(() => caches.match(req).then(r => r || (req.mode === 'navigate' ? caches.match('index.html') : Response.error())))
     );
+});
+
+// Push: a content-free wake-up. Show a generic notice unless the person is already looking at DUBI.
+self.addEventListener('push', (e) => {
+    e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(list => {
+        if (list.some(c => c.visibilityState === 'visible' && c.focused)) return;
+        return self.registration.showNotification('DUBI', { body: 'New message', tag: 'dubi-wake', renotify: true, icon: 'icons/icon-192.png', badge: 'icons/icon-192.png' });
+    }));
+});
+self.addEventListener('notificationclick', (e) => {
+    e.notification.close();
+    e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(list => {
+        const c = list.find(x => 'focus' in x); return c ? c.focus() : self.clients.openWindow('./');
+    }));
 });

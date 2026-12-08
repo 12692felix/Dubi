@@ -415,7 +415,7 @@ function updateNotifBanner() {
 
 function enableNotifications() {
     if (!('Notification' in window)) return;
-    Promise.resolve(Notification.requestPermission()).then(updateNotifBanner).catch(() => {});
+    Promise.resolve(Notification.requestPermission()).then(() => { updateNotifBanner(); if (typeof netPushSync === 'function') netPushSync(); }).catch(() => {});
 }
 
 function dismissNotifBanner() {

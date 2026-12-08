@@ -69,6 +69,7 @@ function netForceLogout() {
     location.reload();
 }
 async function netLogout() {   // called by logOut() in panels.js
+    try { await netPushOff(true); } catch (e) { /* ignore */ }
     if (NET.real) await e2eForget();
     if (NET.real && NET.auth) { try { await netApi('POST', '/api/auth/logout'); } catch (e) { /* offline: server session expires unused */ } }
     try { localStorage.removeItem(AUTH_KEY); localStorage.removeItem(MODE_KEY); localStorage.removeItem(netSeqKey()); } catch (e) { /* ignore */ }
@@ -371,7 +372,7 @@ function netUpdateBanner() {
 function netOnMessage(d) {
     switch (d.t) {
         case 'hello':
-            wsConnecting = false; wsRetry = 0; NET.ready = true;
+            wsConnecting = false; wsRetry = 0; NET.ready = true; netPushSync();
             NET.auth.user = d.user; netStoreAuth();
             netUpdateBanner();
             (async () => {
@@ -769,4 +770,29 @@ function netResumeUploads() {
 function netPushBlocks() {
     if (!NET.real) return;
     netApi('PUT', '/api/blocks', { ids: chats.filter(c => c.real && !isGroup(c) && c.blocked).map(c => c.id) }).catch(() => {});
+}
+
+// ---------- push (wake-ups only: the server never sees message text, so the notification just says "New message") ----------
+const netPushSupported = () => NET.real && 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+async function netPushSync() {
+    try {
+        if (!netPushSupported() || Notification.permission !== 'granted') return;
+        if (!settings.notifications) return netPushOff(false);
+        const reg = await navigator.serviceWorker.ready;
+        let sub = await reg.pushManager.getSubscription();
+        if (!sub) {
+            const { key } = await netApi('GET', '/api/push/key');
+            const raw = atob(key.replace(/-/g, '+').replace(/_/g, '/')), k = new Uint8Array(raw.length);
+            for (let i = 0; i < raw.length; i++) k[i] = raw.charCodeAt(i);
+            sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: k });
+        }
+        await netApi('POST', '/api/push/subscribe', { endpoint: sub.endpoint });
+    } catch (e) { /* push is optional: the app keeps working with the socket */ }
+}
+async function netPushOff(unsubscribe) {
+    try {
+        if (!netPushSupported()) return;
+        if (NET.auth) await netApi('DELETE', '/api/push/subscribe').catch(() => {});
+        if (unsubscribe) { const reg = await navigator.serviceWorker.ready; const sub = await reg.pushManager.getSubscription(); if (sub) await sub.unsubscribe(); }
+    } catch (e) { /* ignore */ }
 }
