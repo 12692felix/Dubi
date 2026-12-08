@@ -41,6 +41,10 @@ const sms = require('./sms').createSms(process.env);
 if (!sms.real && process.env.NODE_ENV === 'production' && !process.env.DUBI_FIXED_OTP && process.env.DUBI_ALLOW_CONSOLE_OTP !== '1') {
     console.error('Refusing to start: NODE_ENV=production but no SMS provider is set (DUBI_SMS_PROVIDER). Login codes would only be printed in the log.'); process.exit(1);
 }
+const mailer = require('./mailer').createMailer(process.env);
+// Email sign-in is on when an email provider is set, or (development/trial) when codes may be printed. In production without a provider it switches itself off.
+const EMAIL_LOGIN = process.env.DUBI_EMAIL_LOGIN !== '0' && (mailer.real || process.env.NODE_ENV !== 'production' || process.env.DUBI_ALLOW_CONSOLE_OTP === '1');
+if (!EMAIL_LOGIN && process.env.DUBI_EMAIL_LOGIN !== '0') console.log('Email sign-in is OFF (no DUBI_MAIL_PROVIDER in production).');
 const push = require('./push');
 push.ensureKeys(db);
 const PUSH_LOCAL = process.env.DUBI_PUSH_ALLOW_LOCAL === '1';          // tests only: lets the push endpoint be http://127.0.0.1
@@ -49,8 +53,8 @@ const otp = A.createOtpManager({ fixed: process.env.DUBI_FIXED_OTP, maxRequests:
 
 // ---------- helpers ----------
 const sockets = new Map(); // userId -> Set<ws>
-const publicUser = u => ({ id: u.id, phone: u.phone, name: u.name, about: u.about });
-const selfUser = u => Object.assign(publicUser(u), { privacy: u.privacy });
+const publicUser = u => ({ id: u.id, phone: u.phone || '', name: u.name, about: u.about });          // email is private: only its owner ever receives it
+const selfUser = u => Object.assign(publicUser(u), { email: u.email || '', privacy: u.privacy });
 const isOnline = id => !!(sockets.get(id) && sockets.get(id).size);
 
 function json(res, code, obj) {
@@ -401,27 +405,56 @@ function callOnDisconnect(me) {        // last signalling socket gone: give the 
 const routes = [];
 const route = (method, re, fn) => routes.push({ method, re, fn });
 
+// One sign-in code per identifier (phone and/or email). Every identifier attached to an account has been proven with its OWN code:
+// a single code sent to two places would let someone bind a phone number they do not own by reading the code in their own mailbox.
+function parseIdentifiers(b) {
+    const out = {};
+    const hasPhone = typeof b.phone === 'string' && b.phone.trim(), hasEmail = typeof b.email === 'string' && b.email.trim();
+    if (!hasPhone && !hasEmail) return { error: 'identifier_required' };
+    if (hasPhone) { out.phone = A.normalizePhone(b.phone); if (!out.phone) return { error: 'invalid_phone' }; }
+    if (hasEmail) { out.email = A.normalizeEmail(b.email); if (!out.email) return { error: 'invalid_email' }; }
+    return out;
+}
+route('GET', /^\/api\/auth\/methods$/, async (req, res) => json(res, 200, { phone: true, email: EMAIL_LOGIN }));
 route('POST', /^\/api\/auth\/request-otp$/, async (req, res) => {
-    const b = await readBody(req); const phone = A.normalizePhone(b.phone);
-    if (!phone) return json(res, 400, { error: 'invalid_phone' });
+    const b = await readBody(req); const ids = parseIdentifiers(b);
+    if (ids.error) return json(res, 400, { error: ids.error });
+    if (ids.email && !EMAIL_LOGIN) return json(res, 400, { error: 'email_disabled' });
     if (!limit('otp:' + clientIp(req), AUTH_IP_MAX, 600000)) return json(res, 429, { error: 'too_many_requests' });
-    const r = otp.request(phone);
-    if (r.error) return json(res, 429, { error: r.error });
-    sms.send(phone, r.code).catch(e => console.error('[SMS] could not send a code:', e.message));   // never reveal failures to the caller (no enumeration)
-    json(res, 200, { ok: true });     // same answer for new and existing numbers: no account enumeration
+    for (const k of ['phone', 'email']) {
+        if (!ids[k]) continue;
+        const r = otp.request(k[0] + ':' + ids[k]);
+        if (r.error) return json(res, 429, { error: r.error });
+        (k === 'phone' ? sms : mailer).send(ids[k], r.code).catch(e => console.error(`[${k === 'phone' ? 'SMS' : 'MAIL'}] could not send a code:`, e.message));   // failures are never revealed (no enumeration)
+    }
+    json(res, 200, { ok: true, via: { phone: ids.phone ? (sms.real ? 'sms' : 'console') : undefined, email: ids.email ? (mailer.real ? 'email' : 'console') : undefined } });     // same answer for new and existing accounts
 });
 route('POST', /^\/api\/auth\/verify-otp$/, async (req, res) => {
-    const b = await readBody(req); const phone = A.normalizePhone(b.phone);
-    if (!phone) return json(res, 400, { error: 'invalid_phone' });
+    const b = await readBody(req); const ids = parseIdentifiers(b);
+    if (ids.error) return json(res, 400, { error: ids.error });
     if (!limit('verify:' + clientIp(req), AUTH_IP_MAX * 2, 600000)) return json(res, 429, { error: 'too_many_requests' });
-    let user = Object.values(db.users).find(u => u.phone === phone);
+    const codes = (b.codes && typeof b.codes === 'object') ? b.codes : {};
+    const users = Object.values(db.users);
+    let uPhone = ids.phone ? users.find(u => u.phone === ids.phone) : null, uEmail = ids.email ? users.find(u => u.email === ids.email) : null;
     const name = clean(b.name, 25);
-    if (!user && !name) return json(res, 400, { error: 'name_required' });
-    const r = otp.verify(phone, b.code);
-    if (r !== 'ok') return json(res, r === 'too_many_attempts' ? 429 : 401, { error: r });
+    // every identifier that was given must be proven with its own code (checked together; nothing is used up unless all are right)
+    for (const k of ['phone', 'email']) {
+        if (!ids[k]) continue;
+        const code = codes[k] !== undefined ? codes[k] : (Object.keys(ids).length === 1 ? b.code : undefined);
+        const r = otp.check(k[0] + ':' + ids[k], code);
+        if (r !== 'ok') return json(res, r === 'too_many_attempts' ? 429 : 401, { error: r, field: k });
+    }
+    if (!uPhone && !uEmail && !name) return json(res, 400, { error: 'name_required' });   // only said after the codes are proven, so it reveals nothing to strangers
+    if (uPhone && uEmail && uPhone !== uEmail) return json(res, 409, { error: 'identifier_conflict' });
+    for (const k of ['phone', 'email']) if (ids[k]) otp.consume(k[0] + ':' + ids[k]);
+    // proven: now it is safe to say more
+    let user = uPhone || uEmail;
     if (!user) {
-        user = db.users[A.newId(9)] = { id: null, phone, name, about: 'Hey there! I am using DUBI.', privacy: { lastSeen: 'everyone', readReceipts: true }, createdAt: Date.now(), lastSeen: null };
+        user = db.users[A.newId(9)] = { id: null, phone: ids.phone || null, email: ids.email || null, name, about: 'Hey there! I am using DUBI.', privacy: { lastSeen: 'everyone', readReceipts: true }, createdAt: Date.now(), lastSeen: null };
         user.id = Object.keys(db.users).find(k => db.users[k] === user);
+    } else {                                                    // signing in with both attaches the new, proven identifier to the account
+        if (ids.phone && !user.phone) user.phone = ids.phone;
+        if (ids.email && !user.email) user.email = ids.email;
     }
     const session = db.sessions[A.newId(9)] = { id: null, userId: user.id, device: clean(b.device, 80) || 'Unknown device', createdAt: Date.now(), lastUsed: Date.now() };
     session.id = Object.keys(db.sessions).find(k => db.sessions[k] === session);
@@ -473,10 +506,10 @@ route('DELETE', /^\/api\/sessions\/([\w-]+)$/, async (req, res, a, m) => {
     revokeSession(s.id); json(res, 200, { ok: true });
 });
 route('GET', /^\/api\/users\/lookup$/, async (req, res, a, m, url) => {
-    const phone = A.normalizePhone(url.searchParams.get('phone') || '');
-    if (!phone) return json(res, 400, { error: 'invalid_phone' });
+    const rawEmail = url.searchParams.get('email'), phone = A.normalizePhone(url.searchParams.get('phone') || ''), email = A.normalizeEmail(rawEmail || '');
+    if (rawEmail ? !email : !phone) return json(res, 400, { error: rawEmail ? 'invalid_email' : 'invalid_phone' });
     if (!limit('lookup:' + a.user.id, LOOKUP_MAX, 3600000)) return json(res, 429, { error: 'too_many_lookups' });
-    const u = Object.values(db.users).find(x => x.phone === phone);
+    const u = Object.values(db.users).find(x => rawEmail ? x.email === email : x.phone === phone);
     if (!u) return json(res, 404, { error: 'not_on_dubi' });
     json(res, 200, { user: publicUser(u), presence: presenceFor(a.user, u) });
 });
@@ -608,7 +641,7 @@ const server = http.createServer(async (req, res) => {
             const r = routes.find(r => r.method === req.method && r.re.test(url.pathname));
             if (!r) return json(res, 404, { error: 'not_found' });
             let a = null;
-            if (!/\/api\/auth\/(request-otp|verify-otp|refresh)$/.test(url.pathname)) {
+            if (!/\/api\/auth\/(request-otp|verify-otp|refresh|methods)$/.test(url.pathname)) {
                 a = authUser(req); if (!a) return json(res, 401, { error: 'unauthorized' });
             }
             return await r.fn(req, res, a, url.pathname.match(r.re), url);

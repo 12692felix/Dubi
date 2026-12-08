@@ -144,7 +144,7 @@ function normalizeChat(c) {
     c.favourite = !!c.favourite;
     c.blocked = !!c.blocked;
     c.hidden = !!c.hidden;
-    if (c.type !== 'group') c.phone = c.phone || fakePhone(c.name);
+    if (c.type !== 'group' && !c.real) c.phone = c.phone || fakePhone(c.name);   // real accounts may have no phone (email sign-in)
     c.about = c.about || DEFAULT_ABOUT;
     c.disappearing = c.disappearing || 0;
     c.messages.forEach(m => {

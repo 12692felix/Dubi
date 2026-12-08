@@ -51,4 +51,5 @@ Work between real accounts. They are sent as control messages inside the normal 
 ## Real groups (Phase 15)
 - Phase 16: real status updates (text, photo, video, views, delete) and polls for real accounts.
 - Phase 17: Web Push wake-ups (no message content) and real SMS login codes (Twilio or Africa's Talking).
+- Phase 18: sign in with phone, email, or both (separate code for each); free email codes via Gmail SMTP or Brevo; contacts by phone or email.
 Create groups with real contacts (up to 24 people): names, admins, add/remove members, leave, announcement-only mode, reactions, edits, delete-for-everyone, photos and files. Everything is end-to-end encrypted; see SECURITY.md for how it works and its limits.

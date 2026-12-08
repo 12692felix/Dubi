@@ -66,3 +66,12 @@ refresh reuse; WS origin; rate limits; demo mode.
 - **SMS codes** are sent by Twilio or Africa's Talking, chosen with `DUBI_SMS_PROVIDER`. Credentials come only from environment variables. Codes are never logged when a provider is set, and a provider failure is hidden from the caller so numbers can't be enumerated.
 - With `NODE_ENV=production` the server refuses to start without an SMS provider (override only with `DUBI_ALLOW_CONSOLE_OTP=1`), so codes can't silently end up in a log.
 - Limitation: the server can't see which chats you muted, so a muted chat can still cause a generic wake-up.
+
+## Signing in with phone, email, or both
+
+- An account can have a phone number, an email address, or both. Each address you give is proven with **its own code**; one code is never sent to two places, because that would let a person claim someone else's phone number by reading the code in their own inbox.
+- Signing in with both attaches the newly proven address to the account. If the two belong to different accounts nothing is merged (409).
+- Email addresses are private: other people never receive them, only the owner does. Contacts can be added by phone or by email; a lookup returns just the name and profile.
+- Email addresses are validated strictly (no spaces, quotes, line breaks or multiple addresses), so they can't be used to inject email headers or send codes to extra recipients.
+- Codes are 6 digits, last 5 minutes, allow 5 attempts, are limited per address and per IP, and are checked together so a failed attempt on one never uses up the other.
+- Known limits: an email address can be easier to obtain than a phone number, so email-only accounts are weaker proof of identity; there is no screen yet for adding or changing an address after sign-in (sign in with both to link one).

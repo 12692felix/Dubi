@@ -38,6 +38,13 @@ function normalizePhone(raw) {
     return '+' + digits;
 }
 
+function normalizeEmail(raw) {
+    if (typeof raw !== 'string') return null;
+    const e = raw.trim().toLowerCase();
+    if (e.length > 120 || !/^[a-z0-9._%+-]{1,64}@[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,24}$/.test(e)) return null;   // strict on purpose: no spaces, quotes, line breaks or extra addresses
+    return e;
+}
+
 function newId(n) { return crypto.randomBytes(n || 9).toString('base64url'); }
 
 // OTP manager (in memory): 6 digits, 5 min, 5 attempts, 5 requests / 10 min / phone
@@ -56,16 +63,20 @@ function createOtpManager(opts) {
             entries.set(phone, { hash: sha256(phone + ':' + code), exp: now + ttl, attempts: 0 });
             return { code };
         },
-        verify(phone, code) {
+        // check() counts the attempt but keeps a correct code alive, so several codes can be checked together and the sign-in only completes when ALL are right
+        check(phone, code) {
             const e = entries.get(phone);
             if (!e || e.exp < Date.now()) { entries.delete(phone); return 'expired'; }
             if (++e.attempts > 5) { entries.delete(phone); return 'too_many_attempts'; }
-            const ok = sha256(phone + ':' + String(code || '')) === e.hash;
-            if (!ok) return 'wrong';
-            entries.delete(phone);
-            return 'ok';
+            return sha256(phone + ':' + String(code || '')) === e.hash ? 'ok' : 'wrong';
+        },
+        consume(phone) { entries.delete(phone); },
+        verify(phone, code) {
+            const r = this.check(phone, code);
+            if (r === 'ok') this.consume(phone);
+            return r;
         }
     };
 }
 
-module.exports = { signJwt, verifyJwt, normalizePhone, sha256, newId, createOtpManager };
+module.exports = { signJwt, verifyJwt, normalizePhone, normalizeEmail, sha256, newId, createOtpManager };

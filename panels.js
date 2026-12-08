@@ -138,7 +138,7 @@ function openContactForm(chat) {
     const editing = !!chat;
     const body = el('div', 'poll-form',
         '<label class="field-label">Name</label><input type="text" class="field" id="cfName" maxlength="40" autocomplete="off">' +
-        '<label class="field-label">Phone number</label><input type="tel" class="field" id="cfPhone" maxlength="20" placeholder="+254 7XX XXX XXX" autocomplete="off">' +
+        '<label class="field-label">Phone number or email</label><input type="text" class="field" id="cfPhone" maxlength="120" placeholder="+254 7XX XXX XXX or name@example.com" autocomplete="off" autocapitalize="off" spellcheck="false">' +
         '<div class="form-error" id="cfError"></div>');
     const nameI = body.querySelector('#cfName'), phoneI = body.querySelector('#cfPhone'), err = body.querySelector('#cfError');
     nameI.value = editing ? chat.name : '';
@@ -148,7 +148,8 @@ function openContactForm(chat) {
     const problem = () => {
         const name = nameI.value.trim(), digits = phoneDigits(phoneI.value);
         if (!name) return 'Enter a name';
-        if (digits.length < 7 || digits.length > 15) return 'Enter a valid phone number';
+        if (phoneI.value.includes('@')) { return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(phoneI.value.trim()) ? '' : 'Enter a valid email address'; }
+        if (digits.length < 7 || digits.length > 15) return 'Enter a valid phone number or email';
         const dup = chats.find(c => c !== chat && phoneDigits(c.phone) === digits);
         if (dup) return `That number is already saved as ${dup.name}`;
         return '';
@@ -292,7 +293,8 @@ function openProfilePanel() {
         };
         field('Your name', 'name', 25, 'This is the name your contacts see.');
         field('About', 'about', 139);
-        body.appendChild(el('div', 'profile-field', `<div class="field-label">Phone</div><div class="sp-title">${escapeHtml(profile.phone)}</div>`));
+        if (profile.phone) body.appendChild(el('div', 'profile-field', `<div class="field-label">Phone</div><div class="sp-title">${escapeHtml(profile.phone)}</div>`));
+        if (profile.email) body.appendChild(el('div', 'profile-field', `<div class="field-label">Email</div><div class="sp-title">${escapeHtml(profile.email)}</div>`));
     });
 }
 

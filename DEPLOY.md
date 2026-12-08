@@ -61,6 +61,17 @@ With `NODE_ENV=production` (the Docker image sets it) the server **refuses to st
 
 Before launch, send yourself a code from a phone number in each country you expect users in; some countries require a registered sender ID.
 
+## Email login codes (free)
+People can sign in with a **phone number, an email address, or both**. Email codes are free to send:
+
+- **Gmail (easiest):** turn on 2-step verification for the Gmail account, create an *App password* (Google Account, Security), then set
+  `DUBI_MAIL_PROVIDER=smtp`, `SMTP_HOST=smtp.gmail.com`, `SMTP_PORT=465`, `SMTP_USER=you@gmail.com`, `SMTP_PASS=<app password>`, `DUBI_MAIL_FROM=you@gmail.com`.
+  Gmail allows roughly 500 emails a day, which is plenty to start.
+- **Brevo:** free plan with a daily allowance. Verify a sender address, then set `DUBI_MAIL_PROVIDER=brevo`, `BREVO_API_KEY`, `DUBI_MAIL_FROM`.
+- **Nothing set:** on your laptop (not production) email codes print in the server terminal, like phone codes. In production the email option switches itself off and the login screen hides it.
+- Use a dedicated mailbox, not your personal one, and keep the password only in `.env` or the terminal. Never commit it.
+- Codes often land in spam the first time; the login screen tells people to check there.
+
 ## Push notifications
 Nothing to configure: the server makes its own VAPID key on first start (kept in the data volume). Notifications say only
 "New message" because the server can't read encrypted text. Optional: `DUBI_PUSH_SUBJECT=mailto:you@example.com`.

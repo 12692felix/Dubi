@@ -56,7 +56,7 @@ async function netApi(method, path, body, retried) {
     });
     if (r.status === 401 && NET.auth && !retried) { await netRefresh(); return netApi(method, path, body, true); }
     let data = {}; try { data = await r.json(); } catch (e) { /* empty */ }
-    if (!r.ok) { const err = new Error(data.error || 'request_failed'); err.status = r.status; throw err; }
+    if (!r.ok) { const err = new Error(data.error || 'request_failed'); err.status = r.status; err.data = data; throw err; }
     return data;
 }
 
@@ -77,6 +77,7 @@ async function netLogout() {   // called by logOut() in panels.js
 }
 
 // ---------- login screen ----------
+// Sign in with a phone number, an email address, or both. Every address you give gets its OWN 6-digit code.
 function netBuildLogin() {
     const o = document.createElement('div');
     o.id = 'loginOverlay'; o.className = 'login-overlay';
@@ -84,47 +85,83 @@ function netBuildLogin() {
       <div class="login-card">
         <div class="login-logo">DUBI</div>
         <div class="login-step" id="lgPhone">
-          <h2>Enter your phone number</h2>
-          <p class="login-sub">DUBI will send you a 6-digit code to confirm it.</p>
-          <input id="lgPhoneInput" class="field" type="tel" placeholder="+254 7XX XXX XXX" autocomplete="tel" maxlength="20">
+          <h2 id="lgTitle">Enter your phone number</h2>
+          <div class="login-tabs" role="tablist" aria-label="Sign in with">
+            <button type="button" class="login-tab active" id="lgTabPhone" role="tab" aria-selected="true">Phone</button>
+            <button type="button" class="login-tab" id="lgTabEmail" role="tab" aria-selected="false">Email</button>
+          </div>
+          <p class="login-sub" id="lgSub">DUBI will send you a 6-digit code to confirm it.</p>
+          <input id="lgPhoneInput" class="field" type="tel" placeholder="+254 7XX XXX XXX" autocomplete="tel" maxlength="20" aria-label="Phone number">
+          <input id="lgEmailInput" class="field hidden" type="email" placeholder="you@example.com" autocomplete="email" maxlength="120" aria-label="Email address" autocapitalize="off" spellcheck="false">
+          <button class="login-link login-both" id="lgBoth" type="button">Use both phone and email</button>
           <div class="form-error" id="lgPhoneErr"></div>
           <button class="login-btn" id="lgPhoneBtn">Next</button>
           <button class="login-link" id="lgDemo">Use offline demo mode</button>
         </div>
         <div class="login-step hidden" id="lgOtp">
-          <h2>Verify your number</h2>
+          <h2>Enter your code</h2>
           <p class="login-sub" id="lgOtpSub"></p>
+          <label class="field-label" id="lgCodeLabel" for="lgCodeInput"></label>
           <input id="lgCodeInput" class="field" inputmode="numeric" placeholder="6-digit code" maxlength="6" autocomplete="one-time-code">
+          <label class="field-label hidden" id="lgCodeLabel2" for="lgCodeInput2"></label>
+          <input id="lgCodeInput2" class="field hidden" inputmode="numeric" placeholder="6-digit code" maxlength="6" autocomplete="off">
           <input id="lgNameInput" class="field hidden" placeholder="Your name" maxlength="25">
           <div class="form-error" id="lgOtpErr"></div>
           <button class="login-btn" id="lgOtpBtn">Verify</button>
-          <button class="login-link" id="lgBack">Wrong number?</button>
+          <button class="login-link" id="lgBack">Wrong number or email?</button>
         </div>
       </div>`;
     document.body.appendChild(o);
 
-    let phone = '';
+    let mode = 'phone', both = false, sent = { phone: '', email: '' };
     const show = (id) => { ['lgPhone', 'lgOtp'].forEach(x => netEl(x).classList.toggle('hidden', x !== id)); };
     const phoneErr = netEl('lgPhoneErr'), otpErr = netEl('lgOtpErr');
-
+    const hide = (id, on) => netEl(id).classList.toggle('hidden', on);
+    function layout() {
+        const showPhone = both || mode === 'phone', showEmail = both || mode === 'email';
+        hide('lgPhoneInput', !showPhone); hide('lgEmailInput', !showEmail);
+        netEl('lgTabPhone').classList.toggle('active', mode === 'phone' && !both); netEl('lgTabEmail').classList.toggle('active', mode === 'email' && !both);
+        netEl('lgTabPhone').setAttribute('aria-selected', String(mode === 'phone' && !both)); netEl('lgTabEmail').setAttribute('aria-selected', String(mode === 'email' && !both));
+        netEl('lgTitle').textContent = both ? 'Enter your phone and email' : mode === 'phone' ? 'Enter your phone number' : 'Enter your email address';
+        netEl('lgSub').textContent = both ? 'You will get a separate code at each, so DUBI knows both are yours.' : mode === 'phone' ? 'DUBI will send you a 6-digit code to confirm it.' : 'DUBI will email you a 6-digit code. No phone number needed.';
+        netEl('lgBoth').textContent = both ? 'Use only one' : 'Use both phone and email';
+        phoneErr.textContent = '';
+    }
+    netEl('lgTabPhone').addEventListener('click', () => { mode = 'phone'; both = false; layout(); netEl('lgPhoneInput').focus(); });
+    netEl('lgTabEmail').addEventListener('click', () => { mode = 'email'; both = false; layout(); netEl('lgEmailInput').focus(); });
+    netEl('lgBoth').addEventListener('click', () => { both = !both; layout(); (both || mode === 'phone' ? netEl('lgPhoneInput') : netEl('lgEmailInput')).focus(); });
     netEl('lgDemo').addEventListener('click', () => {
         try { localStorage.removeItem('dubi_data_v2_pending'); localStorage.setItem(MODE_KEY, 'demo'); } catch (e) { /* ignore */ }
         location.reload();
     });
-    netEl('lgBack').addEventListener('click', () => { show('lgPhone'); netEl('lgPhoneInput').focus(); });
+    netEl('lgBack').addEventListener('click', () => { show('lgPhone'); layout(); (both || mode === 'phone' ? netEl('lgPhoneInput') : netEl('lgEmailInput')).focus(); });
+    const ids = () => { const o = {}; if (both || mode === 'phone') o.phone = netEl('lgPhoneInput').value.trim(); if (both || mode === 'email') o.email = netEl('lgEmailInput').value.trim().toLowerCase(); return o; };
 
     async function requestOtp() {
         phoneErr.textContent = '';
         const btn = netEl('lgPhoneBtn'); btn.disabled = true;
         try {
-            phone = netEl('lgPhoneInput').value.trim();
-            const d = await netApi('POST', '/api/auth/request-otp', { phone });
-            netEl('lgOtpSub').textContent = 'We sent a code to ' + phone + '. (Demo: it is printed in the server console.)';
+            const want = ids();
+            if (want.phone === '') throw new Error('invalid_phone');
+            if (want.email === '') throw new Error('invalid_email');
+            const sentRes = await netApi('POST', '/api/auth/request-otp', want); const via = sentRes.via || {};
+            sent = { phone: want.phone || '', email: want.email || '' };
+            const where = [];
+            if (want.phone) where.push({ k: 'phone', text: 'phone ' + want.phone, hint: via.phone === 'console' ? ' (Demo: it is printed in the server console.)' : '' });
+            if (want.email) where.push({ k: 'email', text: 'email ' + want.email, hint: via.email === 'console' ? ' (Demo: it is printed in the server console.)' : ' Check your spam folder if it does not arrive.' });
+            netEl('lgOtpSub').textContent = 'We sent ' + (where.length > 1 ? 'a code to each.' : 'a code to your ' + where[0].text + '.') + where.map(w => w.hint).join('');
+            const first = where[0], second = where[1];
+            netEl('lgCodeLabel').textContent = 'Code sent to your ' + first.text;  netEl('lgCodeLabel').classList.toggle('hidden', where.length < 2);
+            hide('lgCodeInput2', !second); hide('lgCodeLabel2', !second);
+            if (second) netEl('lgCodeLabel2').textContent = 'Code sent to your ' + second.text;
+            netEl('lgCodeInput').dataset.field = first.k; netEl('lgCodeInput2').dataset.field = second ? second.k : '';
             netEl('lgNameInput').classList.add('hidden');
-            netEl('lgCodeInput').value = ''; netEl('lgNameInput').value = '';
+            ['lgCodeInput', 'lgCodeInput2', 'lgNameInput'].forEach(i => { netEl(i).value = ''; });
             show('lgOtp'); netEl('lgCodeInput').focus();
         } catch (e) {
             phoneErr.textContent = e.message === 'invalid_phone' ? 'Enter your number with the country code, e.g. +254 712 345 678'
+                : e.message === 'invalid_email' ? 'Enter a valid email address, e.g. you@example.com'
+                : e.message === 'email_disabled' ? 'Email sign-in is turned off on this server.'
                 : e.message === 'too_many_requests' ? 'Too many codes requested. Try again in a few minutes.' : 'Could not reach the server.';
         }
         btn.disabled = false;
@@ -133,28 +170,37 @@ function netBuildLogin() {
         otpErr.textContent = '';
         const btn = netEl('lgOtpBtn'); btn.disabled = true;
         try {
-            const d = await netApi('POST', '/api/auth/verify-otp', { phone, code: netEl('lgCodeInput').value.trim(), name: netEl('lgNameInput').value.trim(), device: netDeviceName() });
+            const body = { name: netEl('lgNameInput').value.trim(), device: netDeviceName(), codes: {} };
+            if (sent.phone) body.phone = sent.phone;
+            if (sent.email) body.email = sent.email;
+            [netEl('lgCodeInput'), netEl('lgCodeInput2')].forEach(i => { if (i.dataset.field) body.codes[i.dataset.field] = i.value.trim(); });
+            const d = await netApi('POST', '/api/auth/verify-otp', body);
             NET.auth = { user: d.user, accessToken: d.accessToken, refreshToken: d.refreshToken, sessionId: d.sessionId };
             netStoreAuth();
             try {
                 localStorage.removeItem('dubi_data_v2_pending');
                 const pk = 'dubi_profile_u_' + d.user.id;   // seed this account's profile once
-                if (!localStorage.getItem(pk)) localStorage.setItem(pk, JSON.stringify({ name: d.user.name, about: d.user.about, phone: d.user.phone, photo: null }));
+                if (!localStorage.getItem(pk)) localStorage.setItem(pk, JSON.stringify({ name: d.user.name, about: d.user.about, phone: d.user.phone, email: d.user.email, photo: null }));
                 localStorage.setItem('dubi_settings_u_' + d.user.id, JSON.stringify({ lastSeen: d.user.privacy.lastSeen, readReceipts: d.user.privacy.readReceipts }));
             } catch (e) { /* ignore */ }
             location.reload();
         } catch (e) {
             if (e.message === 'name_required') { netEl('lgNameInput').classList.remove('hidden'); netEl('lgNameInput').focus(); }
-            otpErr.textContent = ({ wrong: 'That code is not right.', expired: 'The code expired. Go back and request a new one.', too_many_attempts: 'Too many attempts. Request a new code.',
-                name_required: 'Enter your name to create your account.' })[e.message] || 'Could not verify. Try again.';
+            const which = e.data && e.data.field ? (e.data.field === 'email' ? 'email' : 'phone') + ' code' : 'code';
+            otpErr.textContent = ({ wrong: `That ${which} is not right.`, expired: 'A code expired. Go back and request new codes.', too_many_attempts: 'Too many attempts. Go back and request new codes.',
+                name_required: 'Enter your name to create your account.',
+                identifier_conflict: 'That phone and email already belong to two different DUBI accounts.' })[e.message] || 'Could not verify. Try again.';
             btn.disabled = false;
         }
     }
     netEl('lgPhoneBtn').addEventListener('click', requestOtp);
     netEl('lgOtpBtn').addEventListener('click', verify);
-    netEl('lgPhoneInput').addEventListener('keydown', e => { if (e.key === 'Enter') requestOtp(); });
-    [netEl('lgCodeInput'), netEl('lgNameInput')].forEach(i => i.addEventListener('keydown', e => { if (e.key === 'Enter') verify(); }));
-    netEl('lgPhoneInput').focus();
+    [netEl('lgPhoneInput'), netEl('lgEmailInput')].forEach(i => i.addEventListener('keydown', e => { if (e.key === 'Enter') requestOtp(); }));
+    ['lgCodeInput', 'lgCodeInput2', 'lgNameInput'].forEach(i => netEl(i).addEventListener('keydown', e => { if (e.key === 'Enter') verify(); }));
+    layout(); netEl('lgPhoneInput').focus();
+    fetch('/api/auth/methods').then(r => r.json()).then(m => {            // hide the email options when this server can't send email
+        if (m && m.email === false) { netEl('lgTabEmail').classList.add('hidden'); netEl('lgBoth').classList.add('hidden'); netEl('lgTabPhone').parentElement.classList.add('hidden'); }
+    }).catch(() => { /* keep both options */ });
 }
 document.addEventListener('DOMContentLoaded', () => {
     if (NET.mode !== 'pending') return;
@@ -180,11 +226,11 @@ function netEnsureChat(user) {
     return c;
 }
 
-async function netAddContact(name, phone) {   // used by "New contact" in real mode
-    let d;
-    try { d = await netApi('GET', '/api/users/lookup?phone=' + encodeURIComponent(phone)); }
-    catch (e) { throw new Error(e.message === 'not_on_dubi' ? 'That number isn\'t on DUBI' : e.message === 'invalid_phone' ? 'Enter the number with the country code' : 'Could not reach the server'); }
-    if (d.user.id === NET.auth.user.id) throw new Error('That\'s your own number');
+async function netAddContact(name, who) {   // used by "New contact" in real mode; "who" is a phone number or an email address
+    let d; const byEmail = String(who).includes('@');
+    try { d = await netApi('GET', '/api/users/lookup?' + (byEmail ? 'email=' : 'phone=') + encodeURIComponent(byEmail ? String(who).trim().toLowerCase() : who)); }
+    catch (e) { throw new Error(e.message === 'not_on_dubi' ? (byEmail ? 'That email isn\'t on DUBI' : 'That number isn\'t on DUBI') : e.message === 'invalid_phone' ? 'Enter the number with the country code' : e.message === 'invalid_email' ? 'Enter a valid email address' : 'Could not reach the server'); }
+    if (d.user.id === NET.auth.user.id) throw new Error(byEmail ? 'That\'s your own email' : 'That\'s your own number');
     const c = netEnsureChat(d.user); c.groupOnly = false;
     c.name = name || d.user.name; c.phone = d.user.phone;
     netApplyPresence(d.presence);

@@ -11,6 +11,9 @@ if (!p) add(e.DUBI_ALLOW_CONSOLE_OTP === '1' ? 'warn' : 'fail', 'No SMS provider
 else { try { require('./sms').createSms(e); add('ok', 'SMS provider: ' + p); } catch (x) { add('fail', x.message); } }
 if (e.DUBI_TRUST_PROXY !== '1') add('warn', 'DUBI_TRUST_PROXY is not 1: behind a proxy every user would share one IP for rate limits.');
 else add('ok', 'DUBI_TRUST_PROXY=1: only correct if the server is reachable ONLY through your proxy (never expose port 3000 directly).');
+{ const mp = (e.DUBI_MAIL_PROVIDER || '').toLowerCase();
+  if (!mp) add('warn', 'No email provider: email sign-in is switched off in production (phone sign-in still works).');
+  else { try { require('./mailer').createMailer(e); add('ok', 'Email provider: ' + mp); } catch (x) { add('fail', x.message); } } }
 if (!e.DUBI_TURN_URL) add('warn', 'No TURN server: calls can fail between some mobile networks.'); else if (!e.DUBI_TURN_SECRET) add('fail', 'DUBI_TURN_URL needs DUBI_TURN_SECRET.');
 if (!e.DUBI_DB) add('warn', 'DUBI_DB not set: data goes to the default folder; make sure it is a persistent, backed-up volume.');
 out.forEach(([l, m]) => console.log({ ok: '  ok  ', warn: ' warn ', fail: ' FAIL ' }[l] + m));
