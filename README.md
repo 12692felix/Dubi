@@ -1,55 +1,123 @@
-# DUBI (media + real calls)
+<div align="center">
 
-    cd server
-    npm install
-    npm start          # http://localhost:3000 (serves ../client too)
+# DUBI
 
-Open it in two browsers, sign up with two phone numbers (the OTP is printed in the server
-console), message each other, then use the 📞 / 🎥 buttons in the chat header.
-"Use offline demo mode" on the login screen keeps the local-only demo with simulated calls.
+### Private messaging, built from scratch.
+**End-to-end encrypted chats, calls, groups and status updates in a single installable web app. No framework, no build step, no tracking.**
 
-## Calls across networks (TURN)
-Calls are peer-to-peer. Behind strict NATs/firewalls they need a TURN relay (coturn).
+![Status](https://img.shields.io/badge/status-beta-D32F2F)
+![Node](https://img.shields.io/badge/node-%E2%89%A518-339933)
+![Frontend](https://img.shields.io/badge/frontend-vanilla%20JS-F7DF1E)
+![PWA](https://img.shields.io/badge/installable-PWA-5A0FC8)
+![E2EE](https://img.shields.io/badge/encryption-ECDH%20%2B%20AES--GCM-2E7D32)
 
-    # /etc/turnserver.conf
-    use-auth-secret
-    static-auth-secret=CHANGE_ME
-    realm=turn.example.com
-    fingerprint
-    # open UDP/TCP 3478, 5349 and the relay range 49152-65535
+</div>
 
-    # server env
-    DUBI_TURN_URL=turn:turn.example.com:3478,turns:turn.example.com:5349
-    DUBI_TURN_SECRET=CHANGE_ME
-    DUBI_STUN=stun:stun.l.google.com:19302      # or "none"
+---
 
-Clients fetch /api/ice and get time-limited TURN credentials (6 h); the secret never leaves the server.
-Browsers only allow camera/microphone on https:// or http://localhost.
+## What is DUBI?
 
-Other env: PORT, DUBI_DB (file or `memory`), DUBI_ACCESS_TTL, DUBI_RING_MS (45000),
-DUBI_DROP_GRACE_MS (15000), DUBI_FIXED_OTP (tests only), DUBI_CLIENT_DIR.
+DUBI is a full-featured messenger in the spirit of the apps you use every day, designed around one rule: **the server should never be able to read your messages.**
 
-Security env (see SECURITY.md): DUBI_REQUIRE_E2EE (default 1; 0 allows legacy plaintext),
-DUBI_HTTPS=1 (sends HSTS; use behind TLS), DUBI_TRUST_PROXY=1 (read client IP from X-Forwarded-For
-behind a reverse proxy), DUBI_AUTH_IP_MAX (30 OTP requests / 10 min / IP), DUBI_API_IP_MAX (1200/min/IP),
-DUBI_LOOKUP_MAX (60 phone lookups / hour / user).
+It runs as a small Node.js server and a plain HTML, CSS and JavaScript client. There is nothing to compile and nothing to bundle. You can read every line, run it on your own machine, and put it on your own domain.
 
-Media: files are uploaded to the server (default `server/data/media/`, env `DUBI_MEDIA_DIR`), max 64 MB each.
-Only the sender and the people a message was sent to can download a file. Back up `server/data/` (db.json + media/).
+> DUBI is an independent project with its own name and branding. It is not affiliated with, or endorsed by, any other messaging service.
 
+## Highlights
 
-## Phone, install and deployment (Phase 13)
-- On screens up to 760 px wide DUBI shows one pane at a time (chat list, then the conversation with a ← back button; the phone's Back gesture works too). Long-press a message or chat for its menu.
-- It's an installable app (PWA): open it in Chrome/Edge/Safari and choose Install / Add to Home screen. The app shell opens offline from a service worker; messages still need a connection.
-- Accessibility: keyboard navigation everywhere, skip link, focus rings, dialog focus trapping, screen-reader roles and live regions, reduced-motion support. Automated axe-core audit (WCAG A/AA) is clean.
-- Going online: see DEPLOY.md (Docker + automatic HTTPS), `/healthz` for monitoring.
-- Static files: only client assets are served; server code, `data/` and `node_modules` are never downloadable, even in the flat layout.
+| | |
+|---|---|
+| **Private by design** | Messages, files, reactions, edits, polls and status updates are encrypted on your device. The server stores only ciphertext. |
+| **Real-time chat** | Delivery ticks, read receipts, typing indicators, replies, reactions, edit, and delete for everyone. |
+| **Voice and video calls** | Peer-to-peer WebRTC with optional TURN relay for strict networks. |
+| **Groups** | Up to 24 members, admins, roles, announcement-only mode, member add and remove, leave. |
+| **Status updates** | Text, photo and video stories for 24 hours, with a privacy mode and view receipts. |
+| **Polls** | Single or multiple choice, in chats and groups, with votes attributed to the verified sender. |
+| **Sign in your way** | Phone number, email address, or both. Each address is proven with its own code. |
+| **Push notifications** | Content-free wake-ups: the notification says "New message" and nothing more. |
+| **Installable** | Add it to your home screen. Works as one pane on phones, two on desktop. |
+| **Accessible** | Keyboard navigation, screen-reader roles, reduced-motion support, clean axe-core audit. |
 
-## Reactions, edits, delete for everyone (Phase 14)
-Work between real accounts. They are sent as control messages inside the normal encrypted envelope (the server can't tell them from chat messages), only the author can edit or delete a message, and they reach your other devices and offline recipients.
+## Security model
 
-## Real groups (Phase 15)
-- Phase 16: real status updates (text, photo, video, views, delete) and polls for real accounts.
-- Phase 17: Web Push wake-ups (no message content) and real SMS login codes (Twilio or Africa's Talking).
-- Phase 18: sign in with phone, email, or both (separate code for each); free email codes via Gmail SMTP or Brevo; contacts by phone or email.
-Create groups with real contacts (up to 24 people): names, admins, add/remove members, leave, announcement-only mode, reactions, edits, delete-for-everyone, photos and files. Everything is end-to-end encrypted; see SECURITY.md for how it works and its limits.
+- **End-to-end encryption.** Each device holds its own ECDH P-256 key. Every message gets a fresh AES-GCM key, wrapped separately for each recipient device. Files are encrypted before upload.
+- **Safety numbers** let two people confirm they are talking to who they think they are.
+- **Encrypted backups** you can restore on a new device.
+- **Hardened server.** Short-lived JWTs with rotating refresh tokens, one session per device, rate limits on every sensitive route, strict CSP and security headers, and a static-file allowlist so server code and data can never be downloaded.
+- **Hostile-input safe.** Everything a client receives is validated and sanitised before it is used.
+- **Honest limits.** Metadata such as who talks to whom and when is visible to the server. DUBI has not had an independent security audit. Read [`SECURITY.md`](SECURITY.md) for exactly what is and isn't protected.
+
+## Quick start
+
+```bash
+cd server
+npm install
+npm start            # http://localhost:3000
+```
+
+Open it in two browsers and sign up with two different phone numbers or email addresses. In development the sign-in codes are printed in the server terminal. Add each other as a contact and start talking. Use the phone and video buttons in the chat header to call.
+
+Want the local-only demo? Choose **Use offline demo mode** on the login screen.
+
+## Try it on your phone
+
+Browsers need HTTPS for encryption, camera, microphone and install. For a quick trial, expose your local server through a tunnel (for example `cloudflared tunnel --url http://localhost:3000`), open the address on your phone and choose **Add to Home screen**. For a permanent setup, use Docker with automatic HTTPS. Both are walked through in [`DEPLOY.md`](DEPLOY.md).
+
+## Architecture
+
+```
+┌──────────────────────┐      HTTPS + WebSocket       ┌─────────────────────────┐
+│  Client (vanilla JS) │ ───────────────────────────▶ │  Node server            │
+│  • E2EE (WebCrypto)  │      ciphertext only         │  • auth (OTP, JWT)      │
+│  • IndexedDB keys    │ ◀─────────────────────────── │  • routing, presence    │
+│  • PWA + service     │                              │  • encrypted media      │
+│    worker            │                              │  • push wake-ups        │
+└──────────┬───────────┘                              └─────────────────────────┘
+           │  WebRTC (audio/video), TURN when needed
+           ▼
+     the other person
+```
+
+- **Client:** `index.html`, `style.css` and plain JS modules (chat, groups, status, calls, crypto, networking). No build step.
+- **Server:** one Node process with `ws`, a JSON file store, and small modules for email, SMS and push.
+- **Control messages** (reactions, edits, deletes, votes) travel inside normal encrypted envelopes, so the server cannot tell them from chat.
+
+## Configuration
+
+Everything is set by environment variables. The most useful ones:
+
+| Variable | Purpose |
+|---|---|
+| `DUBI_SMS_PROVIDER` | `twilio` or `africastalking` for texted login codes |
+| `DUBI_MAIL_PROVIDER` | `smtp` (e.g. Gmail app password) or `brevo` for free emailed codes |
+| `DUBI_TURN_URL`, `DUBI_TURN_SECRET` | TURN relay for calls across strict networks |
+| `DUBI_HTTPS`, `DUBI_TRUST_PROXY` | Production behind an HTTPS proxy |
+| `DUBI_DB`, `DUBI_MEDIA_DIR` | Where data and files are stored |
+
+Run `node server/preflight.js` before going live to catch risky settings. Full list in [`DEPLOY.md`](DEPLOY.md) and `.env.example`.
+
+## Roadmap
+
+- [ ] Group voice and video calls
+- [ ] Disappearing messages and profile sync for real accounts
+- [ ] Add or change phone and email after sign-in
+- [ ] Real database in place of the JSON file store
+- [ ] Multi-device linking
+- [ ] Account deletion, reporting and abuse tools
+- [ ] Independent security review
+
+## Project documents
+
+- [`SECURITY.md`](SECURITY.md): the encryption design, what the server can see, and known limits
+- [`DEPLOY.md`](DEPLOY.md): phone trial, production with Docker, SMS, email, push
+- `.env.example`: every setting, with comments
+
+## A note on your data
+
+Never commit the `data/` folder, `.env`, or backups. They are listed in `.gitignore` for a reason: they hold accounts, phone numbers and encrypted files. Keep your repository private unless you intend to publish the code.
+
+---
+
+<div align="center">
+Built with care, one phase at a time.
+</div>
