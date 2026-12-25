@@ -8,9 +8,10 @@
 ![Status](https://img.shields.io/badge/status-beta-D32F2F)
 ![Node](https://img.shields.io/badge/node-%E2%89%A518-339933)
 ![Frontend](https://img.shields.io/badge/frontend-vanilla%20JS-F7DF1E)
+![Zero Build](https://img.shields.io/badge/build-none-4CAF50)
 ![PWA](https://img.shields.io/badge/installable-PWA-5A0FC8)
 ![WebSocket](https://img.shields.io/badge/realtime-WebSocket-1E88E5)
-![Charts](https://img.shields.io/badge/charts-live-F57C00)
+![WebRTC](https://img.shields.io/badge/calls-WebRTC-FF6F00)
 ![Responsive](https://img.shields.io/badge/responsive-yes-4CAF50)
 ![E2EE](https://img.shields.io/badge/encryption-ECDH%20%2B%20AES--GCM-2E7D32)
 
