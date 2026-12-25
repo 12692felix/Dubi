@@ -483,6 +483,50 @@ route('POST', /^\/api\/push\/subscribe$/, async (req, res, a) => {
     a.session.push = { endpoint: b.endpoint, at: Date.now() }; store.save(); json(res, 200, { ok: true });
 });
 route('DELETE', /^\/api\/push\/subscribe$/, async (req, res, a) => { delete a.session.push; store.save(); json(res, 200, { ok: true }); });
+// ---- Link, add or remove a sign-in address (phone / email) after signing in: one person, one account ----
+// Every address is proven with a code sent to IT. Adding needs a code at the new address; removing needs a code at the address being removed,
+// so a stolen session alone can neither take over an address nor lock the owner out.
+function oneIdentifier(b) {
+    const ids = parseIdentifiers(b);
+    if (ids.error) return ids;
+    if (ids.phone && ids.email) return { error: 'one_at_a_time' };
+    return ids.phone ? { kind: 'phone', value: ids.phone } : { kind: 'email', value: ids.email };
+}
+route('POST', /^\/api\/me\/identifier\/request$/, async (req, res, a) => {
+    const id = oneIdentifier(await readBody(req));
+    if (id.error) return json(res, 400, { error: id.error });
+    if (id.kind === 'email' && !EMAIL_LOGIN) return json(res, 400, { error: 'email_disabled' });
+    if (!limit('idreq:' + a.user.id, 10, 3600000) || !limit('otp:' + clientIp(req), AUTH_IP_MAX, 600000)) return json(res, 429, { error: 'too_many_requests' });
+    const r = otp.request(id.kind[0] + ':' + id.value);
+    if (r.error) return json(res, 429, { error: r.error });
+    (id.kind === 'phone' ? sms : mailer).send(id.value, r.code).catch(e => console.error(`[${id.kind === 'phone' ? 'SMS' : 'MAIL'}] could not send a code:`, e.message));
+    json(res, 200, { ok: true, via: id.kind === 'phone' ? (sms.real ? 'sms' : 'console') : (mailer.real ? 'email' : 'console') });
+});
+route('POST', /^\/api\/me\/identifier\/verify$/, async (req, res, a) => {
+    const b = await readBody(req), id = oneIdentifier(b);
+    if (id.error) return json(res, 400, { error: id.error });
+    if (!limit('idver:' + a.user.id, 30, 3600000)) return json(res, 429, { error: 'too_many_requests' });
+    const r = otp.check(id.kind[0] + ':' + id.value, b.code);
+    if (r !== 'ok') return json(res, r === 'too_many_attempts' ? 429 : 401, { error: r });
+    otp.consume(id.kind[0] + ':' + id.value);
+    const owner = Object.values(db.users).find(u => u[id.kind] === id.value);
+    if (owner && owner.id !== a.user.id) return json(res, 409, { error: 'identifier_in_use' });   // shown only after proving it is yours
+    if (a.user[id.kind] && a.user[id.kind] !== id.value) return json(res, 409, { error: 'remove_first' });   // change = remove the old one (with its code), then add the new one
+    a.user[id.kind] = id.value; store.save();
+    json(res, 200, { user: selfUser(a.user) });
+});
+route('POST', /^\/api\/me\/identifier\/remove$/, async (req, res, a) => {
+    const b = await readBody(req), kind = b.kind === 'phone' || b.kind === 'email' ? b.kind : null;
+    if (!kind || !a.user[kind]) return json(res, 400, { error: 'nothing_to_remove' });
+    const other = kind === 'phone' ? 'email' : 'phone';
+    if (!a.user[other]) return json(res, 400, { error: 'last_identifier' });                 // you must always keep a way to sign in
+    if (!limit('idver:' + a.user.id, 30, 3600000)) return json(res, 429, { error: 'too_many_requests' });
+    const key = kind[0] + ':' + a.user[kind], r = otp.check(key, b.code);
+    if (r !== 'ok') return json(res, r === 'too_many_attempts' ? 429 : 401, { error: r });
+    otp.consume(key);
+    a.user[kind] = null; store.save();
+    json(res, 200, { user: selfUser(a.user) });
+});
 route('GET', /^\/api\/me$/, async (req, res, a) => json(res, 200, { user: selfUser(a.user) }));
 route('PATCH', /^\/api\/me$/, async (req, res, a) => {
     const b = await readBody(req), u = a.user;

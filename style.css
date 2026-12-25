@@ -1591,3 +1591,6 @@ mark { background: #ffe082; color: inherit; border-radius: 2px; padding: 0 1px; 
 #lgOtp .field-label { display: block; margin: 6px 0 4px; font-size: 12.5px; color: var(--text-muted); }
 #lgOtp .field + .field { margin-top: 8px; }
 #lgPhone .field + .field { margin-top: 8px; }
+
+.id-line { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.id-line .link-btn { flex: none; }

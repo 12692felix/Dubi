@@ -842,3 +842,12 @@ async function netPushOff(unsubscribe) {
         if (unsubscribe) { const reg = await navigator.serviceWorker.ready; const sub = await reg.pushManager.getSubscription(); if (sub) await sub.unsubscribe(); }
     } catch (e) { /* ignore */ }
 }
+
+// ---------- link / remove a sign-in address (phone or email) ----------
+async function netIdRequest(kind, value) { return netApi('POST', '/api/me/identifier/request', { [kind]: value }); }
+async function netIdVerify(kind, value, code) { const d = await netApi('POST', '/api/me/identifier/verify', { [kind]: value, code }); netIdApply(d.user); }
+async function netIdRemove(kind, code) { const d = await netApi('POST', '/api/me/identifier/remove', { kind, code }); netIdApply(d.user); }
+function netIdApply(u) {
+    NET.auth.user = u; netStoreAuth();
+    profile.phone = u.phone || ''; profile.email = u.email || ''; saveProfile();
+}

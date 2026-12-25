@@ -293,8 +293,21 @@ function openProfilePanel() {
         };
         field('Your name', 'name', 25, 'This is the name your contacts see.');
         field('About', 'about', 139);
-        if (profile.phone) body.appendChild(el('div', 'profile-field', `<div class="field-label">Phone</div><div class="sp-title">${escapeHtml(profile.phone)}</div>`));
-        if (profile.email) body.appendChild(el('div', 'profile-field', `<div class="field-label">Email</div><div class="sp-title">${escapeHtml(profile.email)}</div>`));
+        if (NET.real) {
+            body.appendChild(el('div', 'sp-sub', 'Sign-in methods. Link both so you can sign in with either and always stay one account.'));
+            [['phone', 'Phone', profile.phone], ['email', 'Email', profile.email]].forEach(([kind, label, value]) => {
+                const row = el('div', 'profile-field id-row', `<div class="field-label">${label}</div><div class="id-line"><span class="sp-title"></span></div>`);
+                row.querySelector('.sp-title').textContent = value || 'Not linked';
+                const btn = el('button', 'link-btn', value ? 'Remove' : 'Link ' + label.toLowerCase());
+                btn.type = 'button';
+                btn.addEventListener('click', () => openIdentifierDialog(kind, !!value));
+                row.querySelector('.id-line').appendChild(btn);
+                body.appendChild(row);
+            });
+        } else {
+            if (profile.phone) body.appendChild(el('div', 'profile-field', `<div class="field-label">Phone</div><div class="sp-title">${escapeHtml(profile.phone)}</div>`));
+            if (profile.email) body.appendChild(el('div', 'profile-field', `<div class="field-label">Email</div><div class="sp-title">${escapeHtml(profile.email)}</div>`));
+        }
     });
 }
 
@@ -674,4 +687,37 @@ function restoreBackup(data) {
     saveData(); renderSidebar();
     if (activeChatId) renderMessages('keep');
     showToast(added ? `Restored ${added} message${added === 1 ? '' : 's'} in ${touched} chat${touched === 1 ? '' : 's'}` : 'Nothing new to restore');
+}
+
+// ---------- link / remove a sign-in address ----------
+// Adding sends a code to the NEW address; removing sends a code to the address being removed. Either way you prove you control it.
+function openIdentifierDialog(kind, removing) {
+    const nice = kind === 'phone' ? 'phone number' : 'email address';
+    const current = kind === 'phone' ? profile.phone : profile.email;
+    const body = el('div', 'poll-form',
+        (removing ? `<div class="sp-sub" id="idInfo">We will send a code to ${escapeHtml(current)} to confirm you want to remove it. You can only remove it while your other sign-in method is linked.</div>`
+                  : `<label class="field-label" for="idValue">Your ${nice}</label><input type="${kind === 'email' ? 'email' : 'tel'}" class="field" id="idValue" maxlength="120" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="${kind === 'email' ? 'you@example.com' : '+254 7XX XXX XXX'}">`) +
+        '<div id="idCodeBox" class="hidden"><label class="field-label" for="idCode">6-digit code</label><input class="field" id="idCode" inputmode="numeric" maxlength="6" autocomplete="one-time-code"></div>' +
+        '<div class="form-error" id="idErr"></div><button type="button" class="login-btn" id="idGo">Send code</button>');
+    const valueI = body.querySelector('#idValue'), codeBox = body.querySelector('#idCodeBox'), codeI = body.querySelector('#idCode'), err = body.querySelector('#idErr'), go = body.querySelector('#idGo');
+    let sent = false, target = removing ? current : '';
+    const messages = { invalid_phone: 'Enter the number with the country code', invalid_email: 'Enter a valid email address', wrong: 'That code is not right.', expired: 'The code expired. Tap Send code again.',
+        too_many_attempts: 'Too many attempts. Tap Send code for a new one.', too_many_requests: 'Too many codes requested. Try again later.', identifier_in_use: 'That ' + nice + ' already belongs to another DUBI account. Sign in there, remove it from that account, then link it here. (Chats do not move between accounts.)',
+        remove_first: 'You already have a ' + (kind === 'phone' ? 'phone number' : 'email') + ' linked. Remove it first, then link the new one.', last_identifier: 'Link your other sign-in method first. You need at least one.', email_disabled: 'Email sign-in is off on this server.' };
+    go.addEventListener('click', async () => {
+        err.textContent = ''; go.disabled = true;
+        try {
+            if (!sent) {
+                if (!removing) target = valueI.value.trim();
+                const r = await netIdRequest(kind, target);
+                sent = true; codeBox.classList.remove('hidden'); go.textContent = removing ? 'Remove' : 'Link';
+                if (valueI) valueI.readOnly = true;
+                err.textContent = r.via === 'console' ? '(Demo: the code is printed in the server console.)' : 'Code sent. Check your ' + (kind === 'email' ? 'inbox and spam folder.' : 'messages.');
+                codeI.focus();
+            } else if (removing) { await netIdRemove(kind, codeI.value.trim()); closeModal(); showTopPanel(); showToast('Removed'); }
+            else { await netIdVerify(kind, target, codeI.value.trim()); closeModal(); showTopPanel(); showToast('Linked'); }
+        } catch (e) { err.textContent = messages[e.message] || 'Something went wrong. Try again.'; }
+        go.disabled = false;
+    });
+    openModal({ title: removing ? 'Remove ' + nice : 'Link your ' + nice, body, buttons: [{ label: 'Close', kind: 'plain' }] });
 }
