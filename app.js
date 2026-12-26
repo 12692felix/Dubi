@@ -567,7 +567,9 @@ function renderFilterBar() {
 
 function emptyListHtml(hasAnyChats) {
     if (chatFilter === 'all') {
-        return `<div class="no-results">${hasAnyChats ? 'No chats' : 'No chats yet'}<br><span class="muted-note">Use the search box to start a new chat.</span></div>`;
+        if (hasAnyChats) return `<div class="no-results">No chats<br><span class="muted-note">Use the search box or the new chat button to start one.</span></div>`;
+        return `<div class="empty-start"><div class="empty-icon" aria-hidden="true">💬</div><h3>Start chatting on DUBI</h3><p>Add a friend by phone number or email, then send your first message.</p>` +
+            `<button type="button" class="login-btn" data-empty-act="new-contact">New contact</button><button type="button" class="login-link" data-empty-act="select">Select from contacts</button></div>`;
     }
     const text = {
         unread: 'No unread chats',
@@ -2443,6 +2445,7 @@ function autoResizeInput() {
 // 17. TAB SWITCHING (Chats / Status / Calls)
 // ------------------------------------------
 function switchTab(tabName) {
+    document.body.dataset.tab = tabName;     // the floating new-chat button only shows on Chats
     const lists = { chats: 'chatList', status: 'statusList', calls: 'callsList' };
     Object.keys(lists).forEach(name => {
         $('tab-' + name).classList.toggle('active', name === tabName);

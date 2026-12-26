@@ -1,5 +1,5 @@
 // DUBI service worker: lets the app shell open offline. Never touches the API, sockets or media.
-const VERSION = 'dubi-shell-v17';
+const VERSION = 'dubi-shell-v18';
 const SHELL = ['./', 'index.html', 'style.css', 'net.js', 'crypto.js', 'media.js', 'panels.js', 'groups.js', 'rgroups.js', 'status.js', 'rstatus.js', 'calls.js', 'rtc.js', 'app.js', 'a11y.js', 'pwa.js', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', (e) => {
@@ -11,7 +11,7 @@ self.addEventListener('activate', (e) => {
 self.addEventListener('fetch', (e) => {
     const req = e.request, url = new URL(req.url);
     if (req.method !== 'GET' || url.origin !== location.origin) return;                // fonts etc: browser default
-    if (url.pathname.startsWith('/api/') || url.pathname === '/ws' || url.pathname === '/healthz') return;   // private data is never cached
+    if (url.pathname.startsWith('/call/') || url.pathname.startsWith('/api/') || url.pathname === '/ws' || url.pathname === '/healthz') return;   // private data is never cached
     // network first (so updates arrive immediately), cache as the offline fallback
     e.respondWith(
         fetch(req).then(res => {

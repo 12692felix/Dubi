@@ -138,7 +138,9 @@ function openContactForm(chat) {
     const editing = !!chat;
     const body = el('div', 'poll-form',
         '<label class="field-label">Name</label><input type="text" class="field" id="cfName" maxlength="40" autocomplete="off">' +
-        '<label class="field-label">Phone number or email</label><input type="text" class="field" id="cfPhone" maxlength="120" placeholder="+254 7XX XXX XXX or name@example.com" autocomplete="off" autocapitalize="off" spellcheck="false">' +
+        '<label class="field-label">Phone number or email</label><input type="text" class="field" id="cfPhone" maxlength="120" placeholder="0712 345 678 or name@mail.com" autocomplete="off" autocapitalize="off" spellcheck="false">' +
+        '<div class="cf-help">Examples: 0712 345 678 · +254 712 345 678 · name@example.com</div>' +
+        '<div class="cf-hint" id="cfHint" aria-live="polite"></div>' +
         '<div class="form-error" id="cfError"></div>');
     const nameI = body.querySelector('#cfName'), phoneI = body.querySelector('#cfPhone'), err = body.querySelector('#cfError');
     nameI.value = editing ? chat.name : '';
@@ -146,7 +148,8 @@ function openContactForm(chat) {
 
     let saveBtn = null;
     const problem = () => {
-        const name = nameI.value.trim(), digits = phoneDigits(phoneI.value);
+        const asTyped = (NET.real && !phoneI.value.includes('@')) ? netNormalizePhoneInput(phoneI.value) : phoneI.value;
+        const name = nameI.value.trim(), digits = phoneDigits(asTyped);
         if (!name) return 'Enter a name';
         if (phoneI.value.includes('@')) { return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(phoneI.value.trim()) ? '' : 'Enter a valid email address'; }
         if (digits.length < 7 || digits.length > 15) return 'Enter a valid phone number or email';
@@ -157,10 +160,34 @@ function openContactForm(chat) {
     const validate = () => {
         const p = problem();
         err.textContent = (nameI.value || phoneI.value) ? p : '';
-        if (saveBtn) saveBtn.disabled = !!p;
+        if (saveBtn) saveBtn.disabled = !!p || lookupBlock;
     };
+    let lookupBlock = false;
+    const hint = body.querySelector('#cfHint');
     nameI.addEventListener('input', validate);
-    phoneI.addEventListener('input', validate);
+    phoneI.addEventListener('input', () => { lookupBlock = false; hint.textContent = ''; validate(); });
+    // WhatsApp-style check: once you finish typing the number, show whether that person is on DUBI (and fill in their name)
+    phoneI.addEventListener('change', async () => {
+        if (!NET.real || editing) return;
+        const typed = phoneI.value.trim(), digits = phoneDigits(typed);
+        if (!typed.includes('@') && (digits.length < 7 || digits.length > 15)) return;
+        if (typed.includes('@') && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(typed)) return;
+        hint.className = 'cf-hint'; hint.textContent = 'Checking…';
+        let r;
+        try { r = await netLookupContact(typed); } catch (e) { if (phoneI.value.trim() === typed) { hint.textContent = e.message; } return; }
+        if (phoneI.value.trim() !== typed) return;      // edited meanwhile
+        hint.textContent = '';
+        if (!r) {
+            lookupBlock = true; hint.className = 'cf-hint cf-no';
+            hint.append('Not on DUBI yet. ');
+            const inv = el('button', 'link-btn', 'Invite them'); inv.type = 'button'; inv.addEventListener('click', netInvite); hint.appendChild(inv);
+        } else if (r.user.id === NET.auth.user.id) { lookupBlock = true; hint.className = 'cf-hint cf-no'; hint.textContent = 'That is you.'; }
+        else {
+            hint.className = 'cf-hint cf-yes'; hint.textContent = '✓ ' + r.user.name + ' is on DUBI' + (r.user.about ? ' · ' + r.user.about : '');
+            if (!nameI.value.trim()) nameI.value = r.user.name;
+        }
+        validate();
+    });
 
     openModal({
         title: editing ? 'Edit contact' : 'New contact',
@@ -202,13 +229,17 @@ function openContactForm(chat) {
 }
 
 function openNewChatPanel() {
-    openSidePanel('New chat', (body) => {
-        const search = el('div', 'sp-search', '<input type="text" id="ncSearch" placeholder="Search name or number" autocomplete="off">');
+    openSidePanel('Select contact', (body) => {
+        const search = el('div', 'sp-search', '<input type="text" id="ncSearch" placeholder="Search name, number or email" autocomplete="off">');
         body.appendChild(search);
         const actions = el('div');
         actions.appendChild(rowItem('👥', 'New group', '', openNewGroupFlow));
-        actions.appendChild(rowItem('➕', 'New contact', '', () => openContactForm(null)));
+        actions.appendChild(rowItem('➕', 'New contact', 'Add someone by phone number or email', () => openContactForm(null)));
+        if (NET.real && navigator.contacts && navigator.contacts.select) actions.appendChild(rowItem('📇', 'Find friends in your phone contacts', 'Only the contacts you pick are checked', importPhoneContacts));
+        if (NET.real) actions.appendChild(rowItem('🔗', 'Invite friends to DUBI', 'Share a link to this app', netInvite));
         body.appendChild(actions);
+        const head = el('div', 'letter-head nc-head', '');
+        body.appendChild(head);
         const list = el('div', 'nc-list');
         body.appendChild(list);
 
@@ -216,12 +247,20 @@ function openNewChatPanel() {
         const draw = () => {
             const q = input.value.trim().toLowerCase();
             const digits = phoneDigits(q);
-            const people = chats
-                .filter(c => !isGroup(c))
+            const all = chats.filter(c => !isGroup(c) && !c.groupOnly);
+            const people = all
                 .filter(c => !q || c.name.toLowerCase().includes(q) || (digits && phoneDigits(c.phone).includes(digits)))
                 .sort((a, b) => a.name.localeCompare(b.name));
+            head.textContent = 'Contacts on DUBI · ' + all.length;
             list.innerHTML = '';
-            if (!people.length) { list.appendChild(el('div', 'no-results', `No contacts found for "${escapeHtml(input.value.trim())}"`)); return; }
+            if (!people.length) {
+                const none = el('div', 'no-results', all.length ? `No contacts found for "${escapeHtml(input.value.trim())}"` : 'No contacts yet.<br><span class="muted-note">Add a friend by phone number or email to start chatting.</span>');
+                if (!all.length || (q && NET.real)) {
+                    const add = el('button', 'login-btn nc-add', all.length ? 'Add as new contact' : 'New contact'); add.type = 'button';
+                    add.addEventListener('click', () => openContactForm(null)); none.appendChild(add);
+                }
+                list.appendChild(none); return;
+            }
             let letter = '';
             people.forEach(c => {
                 const l = c.name.charAt(0).toUpperCase();
@@ -237,6 +276,33 @@ function openNewChatPanel() {
         input.focus();
     });
 }
+
+// Android Chrome can let you pick contacts from the phone. Each picked number is checked against DUBI; the ones on DUBI are added.
+async function importPhoneContacts() {
+    let picked;
+    try { picked = await navigator.contacts.select(['name', 'tel'], { multiple: true }); } catch (e) { showToast("Couldn't open your phone contacts"); return; }
+    if (!picked || !picked.length) return;
+    const list = picked.slice(0, 25);                       // the server limits lookups, so a batch is capped
+    let added = 0, missing = 0, known = 0, stopped = '';
+    showToast('Checking ' + list.length + ' contact' + (list.length === 1 ? '' : 's') + '…');
+    for (const person of list) {
+        const tel = person.tel && person.tel[0]; if (!tel) continue;
+        const name = ((person.name && person.name[0]) || '').trim() || 'Contact';
+        const who = netNormalizePhoneInput(tel), dig = phoneDigits(who);
+        if (chats.some(c => !isGroup(c) && !c.groupOnly && phoneDigits(c.phone) === dig)) { known++; continue; }
+        try { await netAddContact(name, who); added++; }
+        catch (e) { if (/isn't on DUBI/.test(e.message)) missing++; else if (/own number/.test(e.message) || /country code/.test(e.message)) { /* skip */ } else { stopped = e.message; break; } }
+    }
+    renderSidebar(); showTopPanel();
+    showToast(stopped ? stopped : `${added} added${missing ? `, ${missing} not on DUBI yet` : ''}${known ? `, ${known} already saved` : ''}`);
+}
+
+// the "Start chatting" buttons on an empty home screen
+document.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-empty-act]');
+    if (!b) return;
+    if (b.dataset.emptyAct === 'new-contact') openContactForm(null); else openNewChatPanel();
+});
 
 // ---------- my profile ----------
 function cropSquare(file, size) {
@@ -580,6 +646,15 @@ function setupPanels() {
     renderProfilePic();
     $('profilePic').addEventListener('click', openProfilePanel);
     $('newChatBtn').addEventListener('click', openNewChatPanel);
+    // floating "new chat" button, like WhatsApp: always one tap from the chat list
+    if (!document.getElementById('fabNewChat')) {
+        const fab = document.createElement('button');
+        fab.id = 'fabNewChat'; fab.type = 'button'; fab.className = 'fab'; fab.setAttribute('aria-label', 'New chat'); fab.title = 'New chat';
+        fab.innerHTML = '<svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true"><path fill="currentColor" d="M20 2H4a2 2 0 0 0-2 2v18l4-4h14a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2zm-3 9h-4v4h-2v-4H7V9h4V5h2v4h4v2z"/></svg>';
+        fab.addEventListener('click', openNewChatPanel);
+        (document.querySelector('.sidebar') || document.body).appendChild(fab);
+        if (!document.body.dataset.tab) document.body.dataset.tab = 'chats';
+    }
     $('spBack').addEventListener('click', sidePanelBack);
     $('infoClose').addEventListener('click', closeInfoDrawer);
     $('chatHeaderInfo').addEventListener('click', openInfoDrawer);

@@ -483,6 +483,33 @@ route('POST', /^\/api\/push\/subscribe$/, async (req, res, a) => {
     a.session.push = { endpoint: b.endpoint, at: Date.now() }; store.save(); json(res, 200, { ok: true });
 });
 route('DELETE', /^\/api\/push\/subscribe$/, async (req, res, a) => { delete a.session.push; store.save(); json(res, 200, { ok: true }); });
+// ---- Call links: a link anyone signed in to DUBI can open to call the person who made it (one-to-one, rings like a normal call) ----
+db.callLinks = db.callLinks || {};
+const CALL_LINK_TTL = 30 * 86400000, CALL_LINK_MAX = 25;
+const callLinkAlive = l => l && Date.now() - l.created < CALL_LINK_TTL;
+function purgeCallLinks() { Object.keys(db.callLinks).forEach(k => { if (!callLinkAlive(db.callLinks[k]) || !db.users[db.callLinks[k].owner]) delete db.callLinks[k]; }); }
+route('POST', /^\/api\/call-links$/, async (req, res, a) => {
+    const b = await readBody(req), kind = b.kind === 'video' ? 'video' : 'voice';
+    if (!limit('clink:' + a.user.id, 30, 3600000)) return json(res, 429, { error: 'too_many_requests' });
+    purgeCallLinks();
+    if (Object.values(db.callLinks).filter(l => l.owner === a.user.id).length >= CALL_LINK_MAX) return json(res, 429, { error: 'too_many_links' });
+    const abc = 'abcdefghijkmnpqrstuvwxyz23456789', bytes = crypto.randomBytes(16);
+    const token = [...bytes].map(x => abc[x % abc.length]).join('');
+    db.callLinks[token] = { owner: a.user.id, kind, created: Date.now() }; store.save();
+    json(res, 200, { token, kind, expiresAt: db.callLinks[token].created + CALL_LINK_TTL });
+});
+route('GET', /^\/api\/call-links\/([a-z0-9]{12,32})$/, async (req, res, a, m) => {
+    if (!limit('clinkget:' + a.user.id, 60, 3600000)) return json(res, 429, { error: 'too_many_requests' });
+    const l = db.callLinks[m[1]], owner = l && callLinkAlive(l) && db.users[l.owner];
+    if (!owner) return json(res, 404, { error: 'link_expired' });
+    json(res, 200, { kind: l.kind, owner: publicUser(owner), mine: owner.id === a.user.id, expiresAt: l.created + CALL_LINK_TTL });
+});
+route('DELETE', /^\/api\/call-links\/([a-z0-9]{12,32})$/, async (req, res, a, m) => {
+    const l = db.callLinks[m[1]];
+    if (!l || l.owner !== a.user.id) return json(res, 404, { error: 'not_found' });     // only the owner can revoke
+    delete db.callLinks[m[1]]; store.save(); json(res, 200, { ok: true });
+});
+
 // ---- Link, add or remove a sign-in address (phone / email) after signing in: one person, one account ----
 // Every address is proven with a code sent to IT. Adding needs a code at the new address; removing needs a code at the address being removed,
 // so a stolen session alone can neither take over an address nor lock the owner out.
@@ -661,6 +688,11 @@ const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; cha
 const PRIVATE_FILES = new Set(['server.js', 'store.js', 'auth.js', 'package.json', 'package-lock.json']);
 const isPrivatePath = (rel) => rel.split(/[\\/]/).some(seg => seg.startsWith('.') || seg === 'node_modules' || seg === 'data' || seg === 'server') || PRIVATE_FILES.has(path.basename(rel));
 function serveStatic(req, res, pathname) {
+    const cl = /^\/call\/([a-z0-9]{12,32})$/.exec(pathname);
+    if (cl) {            // a shared call link: hand the token to the app in the #fragment (never sent back to any server) and open the app normally
+        res.writeHead(302, { Location: '/#call=' + cl[1], 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
+        return res.end();
+    }
     let rel = decodeURIComponent(pathname); if (rel === '/') rel = '/index.html';
     const file = path.normalize(path.join(CLIENT_DIR, rel));
     if (!file.startsWith(CLIENT_DIR + path.sep) || isPrivatePath(path.relative(CLIENT_DIR, file)) || !MIME[path.extname(file)]) { res.writeHead(404); return res.end('Not found'); }

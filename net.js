@@ -226,10 +226,43 @@ function netEnsureChat(user) {
     return c;
 }
 
+// Local numbers work like in WhatsApp: "0711 303 087" or "711303087" gets the country code of your own number (Kenya +254 if you signed in by email).
+const NET_CCS = ['254','255','256','250','257','251','252','253','211','260','263','265','267','264','258','27','234','233','225','221','237','212','213','216','20','1','44','33','49','34','39','31','32','41','43','46','47','45','358','48','351','353','7','81','82','86','91','92','880','94','60','62','63','65','66','84','61','64','55','54','56','57','51','58','52','971','966','972','90','98','964'];
+function netOwnCc() {
+    const p = String((NET.auth && NET.auth.user && NET.auth.user.phone) || '').replace(/\D/g, '');
+    const m = p ? NET_CCS.filter(c => p.startsWith(c)).sort((a, b) => b.length - a.length)[0] : '';
+    return m || '254';
+}
+function netNormalizePhoneInput(raw) {
+    const s = String(raw || '').trim();
+    if (!s || s.includes('@')) return s;
+    if (s.startsWith('+')) return '+' + s.replace(/\D/g, '');
+    const d = s.replace(/\D/g, '');
+    if (d.startsWith('00')) return '+' + d.slice(2);
+    if (d.startsWith('0')) return '+' + netOwnCc() + d.slice(1);
+    return d.length <= 9 ? '+' + netOwnCc() + d : '+' + d;
+}
+const netInviteText = () => 'Join me on DUBI, a private messenger: ' + location.origin;
+async function netInvite() {
+    const text = netInviteText();
+    try { if (navigator.share) { await navigator.share({ text }); return; } } catch (e) { if (e && e.name === 'AbortError') return; }
+    copyToClipboard(text).then(() => showToast('Invite copied. Paste it in any chat or message.'));
+}
+async function netLookupContact(who) {          // -> { user } | null (not on DUBI); throws Error with a readable message
+    who = netNormalizePhoneInput(who);
+    const byEmail = who.includes('@');
+    try { return await netApi('GET', '/api/users/lookup?' + (byEmail ? 'email=' : 'phone=') + encodeURIComponent(byEmail ? who.toLowerCase() : who)); }
+    catch (e) {
+        if (e.message === 'not_on_dubi') return null;
+        throw new Error(e.message === 'invalid_phone' ? 'Enter the number with the country code' : e.message === 'invalid_email' ? 'Enter a valid email address' : e.message === 'too_many_lookups' ? 'Too many lookups for now. Try again in a while.' : 'Could not reach the server');
+    }
+}
+
 async function netAddContact(name, who) {   // used by "New contact" in real mode; "who" is a phone number or an email address
+    who = netNormalizePhoneInput(who);
     let d; const byEmail = String(who).includes('@');
     try { d = await netApi('GET', '/api/users/lookup?' + (byEmail ? 'email=' : 'phone=') + encodeURIComponent(byEmail ? String(who).trim().toLowerCase() : who)); }
-    catch (e) { throw new Error(e.message === 'not_on_dubi' ? (byEmail ? 'That email isn\'t on DUBI' : 'That number isn\'t on DUBI') : e.message === 'invalid_phone' ? 'Enter the number with the country code' : e.message === 'invalid_email' ? 'Enter a valid email address' : 'Could not reach the server'); }
+    catch (e) { throw new Error(e.message === 'not_on_dubi' ? (byEmail ? 'That email isn\'t on DUBI' : 'That number isn\'t on DUBI') : e.message === 'invalid_phone' ? 'Enter the number with the country code' : e.message === 'invalid_email' ? 'Enter a valid email address' : e.message === 'too_many_lookups' ? 'Too many lookups for now. Try again in a while.' : 'Could not reach the server'); }
     if (d.user.id === NET.auth.user.id) throw new Error(byEmail ? 'That\'s your own email' : 'That\'s your own number');
     const c = netEnsureChat(d.user); c.groupOnly = false;
     c.name = name || d.user.name; c.phone = d.user.phone;
@@ -418,7 +451,7 @@ function netUpdateBanner() {
 function netOnMessage(d) {
     switch (d.t) {
         case 'hello':
-            wsConnecting = false; wsRetry = 0; NET.ready = true; netPushSync();
+            wsConnecting = false; wsRetry = 0; NET.ready = true; netPushSync(); netCheckCallPath();
             NET.auth.user = d.user; netStoreAuth();
             netUpdateBanner();
             (async () => {
@@ -851,3 +884,79 @@ function netIdApply(u) {
     NET.auth.user = u; netStoreAuth();
     profile.phone = u.phone || ''; profile.email = u.email || ''; saveProfile();
 }
+
+// ---------- call links ----------
+// A call link is an address anyone signed in to DUBI can open to call the person who made it (one-to-one; it rings like a normal call).
+const NET_CALL_HASH = /^#call=([a-z0-9]{12,32})$/;      // /call/<token> on the server redirects here
+const NET_CALL_PATH = /^\/call\/([a-z0-9]{12,32})\/?$/;
+const netCallLinkUrl = (token) => location.origin + '/call/' + token;
+let netCallPathDone = false;
+
+function netCheckCallPath() {        // opened from a shared link: ask before calling
+    if (netCallPathDone) return; netCallPathDone = true;
+    const m = NET_CALL_HASH.exec(location.hash) || NET_CALL_PATH.exec(location.pathname);
+    if (!m) return;
+    try { history.replaceState(null, '', '/'); } catch (e) { /* ignore */ }
+    setTimeout(() => netHandleCallToken(m[1]), 900);
+}
+async function netHandleCallToken(token) {
+    if (typeof startCall !== 'function') return;
+    let info;
+    try { info = await netApi('GET', '/api/call-links/' + token); }
+    catch (e) { showToast(e.status === 404 ? 'This call link is invalid or has expired' : 'Could not open the call link'); return; }
+    if (info.mine) { showToast('That is your own call link. Share it so others can call you.'); return; }
+    const kind = info.kind === 'video' ? 'video' : 'voice';
+    const body = document.createElement('p'); body.className = 'modal-text';
+    body.textContent = `${info.owner.name} shared a ${kind === 'video' ? 'video' : 'voice'} call link. Call them now?`;
+    openModal({ title: kind === 'video' ? 'Video call' : 'Voice call', body, buttons: [{ label: 'Not now', kind: 'plain' }, { label: 'Call', kind: 'primary', onClick: () => {
+        const chat = netEnsureChat(info.owner); renderSidebar();
+        startCall(chat.id, kind);
+    } }] });
+}
+function netJoinCallLink(text) {
+    const t = String(text || '').trim().replace(/[?#].*$/, '').replace(/\/+$/, '');
+    const m = /\/call\/([a-z0-9]{12,32})$/i.exec(t) || /^()([a-z0-9]{12,32})$/i.exec(t);
+    if (!m) { showToast('This call link is invalid or has expired'); return; }
+    m[1] = m[1] || m[2];
+    netHandleCallToken(m[1].toLowerCase());
+}
+function netShowCallLink(link) {
+    const url = netCallLinkUrl(link.code);
+    const body = document.createElement('div');
+    body.appendChild(Object.assign(document.createElement('p'), { className: 'modal-text', textContent: 'Anyone signed in to DUBI who opens this link can call you. Share it only with people you trust, and delete it when you no longer need it. It stops working after 30 days.' }));
+    const input = Object.assign(document.createElement('input'), { className: 'field', readOnly: true, value: url, id: 'callLinkField' });
+    body.appendChild(input);
+    const share = () => { if (navigator.share) navigator.share({ title: 'DUBI call', url }).catch(() => {}); else copyToClipboard(url).then(() => showToast('Link copied')); };
+    openModal({ title: 'Call link ready', body, buttons: [
+        { label: 'Close', kind: 'plain' },
+        { label: 'Delete link', kind: 'danger', onClick: () => { netApi('DELETE', '/api/call-links/' + link.code).catch(() => {}); calls.links = calls.links.filter(l => l.code !== link.code); saveCalls(); showToast('Link deleted'); } },
+        { label: navigator.share ? 'Share' : 'Copy link', kind: 'primary', onClick: share }
+    ] });
+    input.select();
+}
+function netOpenCallLinkModal() {
+    let kind = 'voice';
+    const body = document.createElement('div');
+    body.innerHTML = '<p class="modal-text">Create a link that lets people on DUBI call you with one tap.</p>' +
+        '<label class="radio-row"><input type="radio" name="lkind" checked><span>📞 Voice call</span></label><label class="radio-row"><input type="radio" name="lkind"><span>🎥 Video call</span></label>';
+    const inputs = body.querySelectorAll('input');
+    inputs[0].addEventListener('change', () => { kind = 'voice'; });
+    inputs[1].addEventListener('change', () => { kind = 'video'; });
+    openModal({ title: 'New call link', body, buttons: [{ label: 'Cancel', kind: 'plain' }, { label: 'Create link', kind: 'primary', onClick: () => {
+        netApi('POST', '/api/call-links', { kind }).then(r => { const link = { code: r.token, kind, ts: Date.now() }; calls.links.push(link); saveCalls(); netShowCallLink(link); })
+            .catch(e => showToast(e.message === 'too_many_links' ? 'You have too many active links. Delete some first.' : 'Could not create the link'));
+    } }] });
+}
+// calls.js is loaded before this file, so its functions can be replaced here once everything exists
+window.addEventListener('DOMContentLoaded', () => {
+    window.callLinkUrl = (link) => netCallLinkUrl(link.code);          // the real address of this site, not a made-up domain
+    if (!NET.real) return;
+    window.openCallLinkModal = netOpenCallLinkModal;
+    window.showCallLink = netShowCallLink;
+    window.joinCallLink = netJoinCallLink;
+    const orig = window.openStartCallModal;                            // "start a call" with nobody saved: go straight to adding a contact
+    if (typeof orig === 'function') window.openStartCallModal = function () {
+        if (!chats.some(c => !isGroup(c) && !c.groupOnly)) { showToast('Add a contact first, then you can call them.'); openContactForm(null); return; }
+        return orig.apply(this, arguments);
+    };
+});
