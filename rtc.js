@@ -2,22 +2,27 @@
 // DUBI - rtc.js  (Phase 11: real 1-to-1 voice/video calls, WebRTC)
 // Signalling goes over the app WebSocket (net.js), the server tracks call state and
 // writes the call log.  Media flows peer-to-peer (STUN) or through TURN if configured.
-// Loaded after calls.js.  Real chats only; demo mode keeps the simulated calls.
+// Phase 23: honest "Connecting…" vs "Reconnecting…", timer starts when audio flows, one ICE retry then a clear failure,
+// warm ICE config + candidate pool for a faster connect.  Loaded after calls.js.  Real chats only; demo mode keeps the simulated calls.
 // =============================================
 
 const RTC = {
     pc: null, local: null, remote: null, vsender: null, camTrack: null, screenTrack: null,
     polite: false, makingOffer: false, negotiable: false, chain: Promise.resolve(), pending: [],
-    ice: null, iceAt: 0, statsTimer: 0, discTimer: 0, giveUp: 0, lastIn: { rec: 0, lost: 0 },
+    ice: null, iceAt: 0, icePromise: null, triedRestart: false, statsTimer: 0, discTimer: 0, giveUp: 0, lastIn: { rec: 0, lost: 0 },
     stats: { rtt: null, loss: 0, q: 'good' }, ended: new Set()
 };
 
 // ---------- setup ----------
 async function rtcGetIce() {
     if (RTC.ice && Date.now() - RTC.iceAt < 30 * 60 * 1000) return RTC.ice;
-    try { RTC.ice = (await netApi('GET', '/api/ice')).iceServers; RTC.iceAt = Date.now(); }
-    catch (e) { RTC.ice = RTC.ice || [{ urls: 'stun:stun.l.google.com:19302' }]; }
-    return RTC.ice;
+    if (!RTC.icePromise) RTC.icePromise = (async () => {
+        try { RTC.ice = (await netApi('GET', '/api/ice')).iceServers; RTC.iceAt = Date.now(); }
+        catch (e) { RTC.ice = RTC.ice || [{ urls: 'stun:stun.l.google.com:19302' }]; }
+        finally { RTC.icePromise = null; }
+        return RTC.ice;
+    })();
+    return RTC.icePromise;
 }
 
 function rtcMediaError(e) {
@@ -43,8 +48,8 @@ async function rtcMedia(kind) {
 }
 
 async function rtcCreatePc(polite) {
-    const pc = new RTCPeerConnection({ iceServers: await rtcGetIce() });
-    RTC.pc = pc; RTC.polite = polite; RTC.negotiable = false; RTC.makingOffer = false; RTC.pending = [];
+    const pc = new RTCPeerConnection({ iceServers: await rtcGetIce(), iceCandidatePoolSize: 2 });
+    RTC.pc = pc; RTC.polite = polite; RTC.triedRestart = false; RTC.negotiable = false; RTC.makingOffer = false; RTC.pending = [];
     RTC.remote = new MediaStream(); RTC.vsender = null; RTC.lastIn = { rec: 0, lost: 0 };
     $('callRemoteAudio').srcObject = RTC.remote;
     $('callRemoteVideo').srcObject = RTC.remote;
@@ -97,6 +102,7 @@ async function rtcHandleSignal(d) {
 // ---------- outgoing ----------
 async function rtcStartCall(c, kind) {
     if (!NET.ready) { showToast('Connecting to DUBI… try again in a moment'); return; }
+    rtcGetIce();   // warm the ICE/TURN config while the microphone prompt is open
     let stream;
     try { stream = await rtcMedia(kind); } catch (e) { showToast(rtcMediaError(e)); return; }
     if (call) { stream.getTracks().forEach(t => t.stop()); return; }
@@ -108,6 +114,7 @@ async function rtcStartCall(c, kind) {
 
 // ---------- incoming ----------
 function rtcOnInvite(d) {
+    rtcGetIce();
     const chat = netEnsureChat(d.fromUser);
     if (incoming && incoming.id === d.callId) return;
     if (call || incoming || chat.blocked || RTC.ended.has(d.callId)) { netSend2({ t: 'call', op: 'decline', callId: d.callId }); return; }
@@ -169,12 +176,17 @@ async function rtcOnEvent(d) {
 // ---------- call state ----------
 function rtcMarkConnected() {
     call.state = 'connected';
-    call.startedAt = Date.now();
     call.seconds = 0;
-    call.connecting = true;
-    clearInterval(call.timer);
-    call.timer = setInterval(() => { call.seconds++; updateCallClock(); }, 1000);
+    call.connecting = true;      // shows "Connecting…" until the media path is up; the timer starts then
+    call.everConnected = false;
+    clearTimeout(RTC.giveUp);
+    RTC.giveUp = setTimeout(() => { if (call && !call.everConnected) rtcConnectFail(); }, 20000);
     renderCallScreen();
+}
+
+function rtcConnectFail() {
+    showToast('Could not connect the call. Check both internet connections, or ask your admin to set up a relay (TURN).');
+    rtcHangup();
 }
 
 function rtcIceState() {
@@ -183,10 +195,19 @@ function rtcIceState() {
     const s = pc.iceConnectionState;
     if (s === 'connected' || s === 'completed') {
         clearTimeout(RTC.discTimer); clearTimeout(RTC.giveUp); RTC.discTimer = RTC.giveUp = 0;
+        if (!call.everConnected) {   // first time audio can flow: the clock starts now, like WhatsApp
+            call.everConnected = true; call.startedAt = Date.now(); call.seconds = 0;
+            clearInterval(call.timer);
+            call.timer = setInterval(() => { call.seconds++; updateCallClock(); }, 1000);
+        }
         call.connecting = false; call.reconnecting = false;
         renderCallScreen();
         if (!RTC.statsTimer) RTC.statsTimer = setInterval(rtcPollStats, 2000);
     } else if (s === 'disconnected' || s === 'failed') {
+        if (!call.everConnected) {   // still setting up: this is "Connecting…", never "Reconnecting…"
+            if (s === 'failed') { if (RTC.triedRestart) rtcConnectFail(); else { RTC.triedRestart = true; RTC.pc.restartIce(); } }
+            return;
+        }
         call.reconnecting = true;
         renderCallScreen();
         clearTimeout(RTC.discTimer);
@@ -321,7 +342,7 @@ function rtcHangup() {
 
 function rtcCleanup() {
     clearInterval(RTC.statsTimer); clearTimeout(RTC.discTimer); clearTimeout(RTC.giveUp);
-    RTC.statsTimer = RTC.discTimer = RTC.giveUp = 0;
+    RTC.statsTimer = RTC.discTimer = RTC.giveUp = 0; RTC.triedRestart = false;
     if (RTC.pc) { RTC.pc.ontrack = RTC.pc.onicecandidate = RTC.pc.oniceconnectionstatechange = RTC.pc.onnegotiationneeded = null; try { RTC.pc.close(); } catch (e) { /* ignore */ } }
     [RTC.local && RTC.local.getTracks(), RTC.screenTrack && [RTC.screenTrack]].forEach(a => a && a.forEach(t => t.stop()));
     RTC.pc = RTC.local = RTC.remote = RTC.vsender = RTC.camTrack = RTC.screenTrack = null;

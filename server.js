@@ -33,6 +33,8 @@ const UNREACHABLE_MS = 3000;                              // callee has no conne
 const STUN = process.env.DUBI_STUN === undefined ? 'stun:stun.l.google.com:19302' : process.env.DUBI_STUN;
 const TURN_URL = process.env.DUBI_TURN_URL || '';          // e.g. turn:turn.example.com:3478,turns:turn.example.com:5349
 const TURN_SECRET = process.env.DUBI_TURN_SECRET || '';    // coturn static-auth-secret
+const TURN_USER = process.env.DUBI_TURN_USER || '';        // hosted relay with fixed credentials (Metered / Open Relay, Cloudflare...)
+const TURN_PASS = process.env.DUBI_TURN_PASS || '';
 
 const store = openStore(DB_FILE);
 const db = store.db;
@@ -621,7 +623,8 @@ route('GET', /^\/api\/ice$/, async (req, res, a) => {
         const username = (Math.floor(Date.now() / 1000) + 6 * 3600) + ':' + a.user.id;
         servers.push({ urls: TURN_URL.split(','), username, credential: crypto.createHmac('sha1', TURN_SECRET).update(username).digest('base64') });
     }
-    json(res, 200, { iceServers: servers, turn: !!(TURN_URL && TURN_SECRET) });
+    if (TURN_URL && TURN_USER && TURN_PASS && !TURN_SECRET) servers.push({ urls: TURN_URL.split(','), username: TURN_USER, credential: TURN_PASS });
+    json(res, 200, { iceServers: servers, turn: !!(TURN_URL && (TURN_SECRET || (TURN_USER && TURN_PASS))) });
 });
 route('GET', /^\/api\/sync$/, async (req, res, a) => {
     const me = a.user.id, sid = a.session.id, peers = new Set(), msgs = [];
