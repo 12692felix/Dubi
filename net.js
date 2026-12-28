@@ -960,3 +960,49 @@ window.addEventListener('DOMContentLoaded', () => {
         return orig.apply(this, arguments);
     };
 });
+
+// ---------- install as an app (Phase 24) ----------
+// Chrome only offers "Install" when the page has a valid manifest (with 192 + 512 PNG icons) and a service worker.
+// This makes sure both are wired, then shows a small "Install DUBI" banner when the browser says it can.
+let netInstallEvent = null;
+(function netPwaInit() {
+    const standalone = () => window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+    const head = document.head || document.documentElement;
+    const ensure = (sel, make) => { if (!document.querySelector(sel)) head.appendChild(make()); };
+    const mk = (tag, attrs) => { const e = document.createElement(tag); Object.keys(attrs).forEach(k => e.setAttribute(k, attrs[k])); return e; };
+    const man = document.querySelector('link[rel="manifest"]');
+    if (man) { if (man.getAttribute('href') !== '/manifest.webmanifest') man.setAttribute('href', '/manifest.webmanifest'); }
+    else head.appendChild(mk('link', { rel: 'manifest', href: '/manifest.webmanifest' }));
+    ensure('meta[name="theme-color"]', () => mk('meta', { name: 'theme-color', content: '#D32F2F' }));
+    ensure('link[rel="apple-touch-icon"]', () => mk('link', { rel: 'apple-touch-icon', href: '/apple-touch-icon.png' }));
+    if ('serviceWorker' in navigator) navigator.serviceWorker.getRegistration().then(r => { if (!r) navigator.serviceWorker.register('/sw.js').catch(() => null); }).catch(() => null);
+
+    const DISMISS = 'dubi_install_dismissed';
+    const dismissed = () => { try { return Date.now() - (+localStorage.getItem(DISMISS) || 0) < 7 * 86400000; } catch (e) { return false; } };
+    const hideBanner = (remember) => { const b = document.getElementById('installBanner'); if (b) b.remove(); if (remember) { try { localStorage.setItem(DISMISS, String(Date.now())); } catch (e) { /* ignore */ } } };
+    function showBanner(text, onGo, goLabel) {
+        if (standalone() || dismissed() || document.getElementById('installBanner')) return;
+        const b = document.createElement('div');
+        b.id = 'installBanner'; b.className = 'install-banner'; b.setAttribute('role', 'region'); b.setAttribute('aria-label', 'Install DUBI');
+        const img = document.createElement('img'); img.src = '/icon-192.png'; img.alt = '';
+        const t = document.createElement('span'); t.textContent = text;
+        b.append(img, t);
+        if (onGo) { const go = document.createElement('button'); go.type = 'button'; go.className = 'ib-go'; go.textContent = goLabel || 'Install'; go.addEventListener('click', onGo); b.appendChild(go); }
+        const x = document.createElement('button'); x.type = 'button'; x.className = 'ib-x'; x.setAttribute('aria-label', 'Not now'); x.textContent = '✕'; x.addEventListener('click', () => hideBanner(true));
+        b.appendChild(x);
+        document.body.appendChild(b);
+    }
+    window.addEventListener('beforeinstallprompt', (e) => {
+        e.preventDefault(); netInstallEvent = e;
+        const go = () => showBanner('Install DUBI on this device for a faster, full-screen app.', async () => {
+            const ev = netInstallEvent; if (!ev) return;
+            hideBanner(false); netInstallEvent = null;
+            try { await ev.prompt(); await ev.userChoice; } catch (err) { /* ignore */ }
+        });
+        if (document.body) go(); else document.addEventListener('DOMContentLoaded', go);
+    });
+    window.addEventListener('appinstalled', () => { netInstallEvent = null; hideBanner(false); if (typeof showToast === 'function') showToast('DUBI installed'); });
+    // iPhone/iPad Safari has no install prompt: explain the manual way
+    const ios = /iphone|ipad|ipod/i.test(navigator.userAgent) && !window.MSStream;
+    if (ios && !standalone()) window.addEventListener('load', () => setTimeout(() => showBanner('To install: tap Share, then "Add to Home Screen".'), 4000));
+})();

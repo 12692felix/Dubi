@@ -3,7 +3,8 @@
 // Signalling goes over the app WebSocket (net.js), the server tracks call state and
 // writes the call log.  Media flows peer-to-peer (STUN) or through TURN if configured.
 // Phase 23: honest "Connecting…" vs "Reconnecting…", timer starts when audio flows, one ICE retry then a clear failure,
-// warm ICE config + candidate pool for a faster connect.  Loaded after calls.js.  Real chats only; demo mode keeps the simulated calls.
+// warm ICE config + candidate pool for a faster connect.
+// Phase 24: call screen - tap a card to swap, tap the big picture to hide controls, double-tap fit/fill, flip camera.  Loaded after calls.js.  Real chats only; demo mode keeps the simulated calls.
 // =============================================
 
 const RTC = {
@@ -202,6 +203,8 @@ function rtcIceState() {
         }
         call.connecting = false; call.reconnecting = false;
         renderCallScreen();
+        rtcUiPoke(); rtcUpdateFlip();
+        if (call.camera || call.remoteVideo) rtcHint();
         if (!RTC.statsTimer) RTC.statsTimer = setInterval(rtcPollStats, 2000);
     } else if (s === 'disconnected' || s === 'failed') {
         if (!call.everConnected) {   // still setting up: this is "Connecting…", never "Reconnecting…"
@@ -240,6 +243,7 @@ function rtcUpdateRemoteVideo() {
     if (!call || !call.real || !RTC.remote) return;
     call.remoteVideo = !call.peerCamOff && RTC.remote.getVideoTracks().some(t => t.readyState === 'live' && !t.muted);
     renderCallScreen();
+    rtcCheckSwap(); rtcUiPoke();
 }
 
 function rtcAttachSelf() {
@@ -247,6 +251,7 @@ function rtcAttachSelf() {
     const track = call && call.sharing ? RTC.screenTrack : (call && call.camera ? RTC.camTrack : null);
     if (track) { v.srcObject = new MediaStream([track]); v.classList.remove('hidden'); }
     else { v.srcObject = null; v.classList.add('hidden'); }
+    rtcCheckSwap(); rtcUpdateFlip();
 }
 
 // ---------- controls ----------
@@ -268,7 +273,7 @@ async function rtcToggleCamera() {
     } else {
         try {
             const t = (await navigator.mediaDevices.getUserMedia({ video: true })).getVideoTracks()[0];
-            RTC.camTrack = t; RTC.local.addTrack(t); call.camera = true;
+            RTC.camTrack = t; RTC.local.addTrack(t); call.camera = true; call.facing = 'user';
             if (!call.sharing) { if (RTC.vsender) await RTC.vsender.replaceTrack(t); else RTC.vsender = RTC.pc.addTrack(t, RTC.local); }
         } catch (e) { showToast(rtcMediaError(e)); return; }
     }
@@ -348,8 +353,10 @@ function rtcCleanup() {
     RTC.pc = RTC.local = RTC.remote = RTC.vsender = RTC.camTrack = RTC.screenTrack = null;
     RTC.pending = []; RTC.chain = Promise.resolve();
     ['callRemoteAudio', 'callRemoteVideo', 'callSelf'].forEach(id => { const el = $(id); if (el) el.srcObject = null; });
-    $('callSelf').classList.add('hidden');
+    $('callSelf').classList.add('hidden'); $('callSelf').classList.remove('rear', 'fit');
     $('callQuality').classList.add('hidden');
+    $('callScreen').classList.remove('swap', 'ui-off'); $('callRemote').classList.remove('fit'); clearTimeout(RTCUI.hide);
+    const fl = $('callFlip'); if (fl) fl.classList.add('hidden');
 }
 
 function rtcLocalTeardown() {
@@ -395,3 +402,81 @@ function rtcMergeSync(list) { (list || []).forEach(r => rtcMergeRecord(r, false)
 
 window.addEventListener('online', () => { if (RTC.pc && call && call.real) RTC.pc.restartIce(); });
 window.addEventListener('beforeunload', () => { if (call && call.real && call.state !== 'ended') netSend2({ t: 'call', op: 'end', callId: call.id }); });
+// ---------- call screen behaviour (Phase 24) ----------
+const RTCUI = { hide: 0 };
+const rtcOn = (id) => { const e = $(id); return !!e && !e.classList.contains('hidden'); };
+
+function rtcUiPoke() {   // show the controls; on a connected video call they fade out after a few quiet seconds
+    const s = $('callScreen');
+    if (!s) return;
+    s.classList.remove('ui-off');
+    clearTimeout(RTCUI.hide);
+    if (call && call.real && call.state === 'connected' && !call.connecting && s.classList.contains('is-video'))
+        RTCUI.hide = setTimeout(() => { if (call && s.classList.contains('is-video')) s.classList.add('ui-off'); }, 5000);
+}
+function rtcToggleUi() {
+    const s = $('callScreen');
+    if (s.classList.contains('ui-off')) rtcUiPoke(); else { clearTimeout(RTCUI.hide); s.classList.add('ui-off'); }
+}
+function rtcSetSwap(on) { $('callScreen').classList.toggle('swap', !!on); rtcUiPoke(); }
+function rtcCheckSwap() {   // swapping needs both pictures on screen
+    const s = $('callScreen');
+    if (s && s.classList.contains('swap') && !(rtcOn('callSelf') && rtcOn('callRemote'))) s.classList.remove('swap');
+}
+function rtcHint() {
+    try { if (localStorage.getItem('dubi_call_hint')) return; localStorage.setItem('dubi_call_hint', '1'); } catch (e) { /* ignore */ }
+    if (rtcOn('callSelf') && rtcOn('callRemote')) showToast('Tap a small picture to swap. Tap the big one to hide the buttons.');
+}
+
+async function rtcUpdateFlip() {
+    const b = $('callFlip');
+    if (!b) return;
+    let multi = false;
+    if (call && call.real && call.camera && !call.sharing) {
+        try { multi = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput').length > 1; } catch (e) { /* ignore */ }
+    }
+    b.classList.toggle('hidden', !(multi && call && call.camera && !call.sharing));
+}
+
+async function rtcFlipCamera() {
+    if (!call || !call.real || !call.camera || call.sharing || !RTC.local) return;
+    const cur = call.facing || 'user', next = cur === 'user' ? 'environment' : 'user';
+    if (RTC.camTrack) { RTC.camTrack.stop(); RTC.local.removeTrack(RTC.camTrack); }   // phones can open only one camera at a time
+    let t = null, used = next;
+    try { t = (await navigator.mediaDevices.getUserMedia({ video: { facingMode: { exact: next } } })).getVideoTracks()[0]; }
+    catch (e) {
+        used = cur;
+        try { t = (await navigator.mediaDevices.getUserMedia({ video: { facingMode: cur } })).getVideoTracks()[0]; } catch (e2) { /* camera lost */ }
+        showToast('Could not switch camera');
+    }
+    if (!t) { call.camera = false; RTC.camTrack = null; if (RTC.vsender) await RTC.vsender.replaceTrack(null); rtcSendMedia(); rtcAttachSelf(); renderCallScreen(); return; }
+    RTC.camTrack = t; RTC.local.addTrack(t);
+    if (RTC.vsender) await RTC.vsender.replaceTrack(t);
+    call.facing = used;
+    $('callSelf').classList.toggle('rear', used === 'environment');
+    rtcAttachSelf();
+}
+
+function rtcSetupCallUi() {
+    const s = $('callScreen'), self = $('callSelf'), rem = $('callRemote'), end = $('callEnd');
+    if (!s || !self || !rem) return;
+    const real = () => call && call.real;
+    self.addEventListener('click', () => {
+        if (!real()) return;
+        if (!s.classList.contains('swap') && rtcOn('callRemote')) rtcSetSwap(true); else rtcToggleUi();   // card -> swap, big picture -> controls
+    });
+    rem.addEventListener('click', () => {
+        if (!real()) return;
+        if (s.classList.contains('swap')) rtcSetSwap(false); else rtcToggleUi();
+    });
+    rem.addEventListener('dblclick', () => { if (real() && !s.classList.contains('swap')) rem.classList.toggle('fit'); });
+    self.addEventListener('dblclick', () => { if (real() && s.classList.contains('swap')) self.classList.toggle('fit'); });
+    ['mousemove', 'touchstart'].forEach(ev => s.addEventListener(ev, () => { if (real() && !s.classList.contains('ui-off')) rtcUiPoke(); }, { passive: true }));
+    if (!$('callFlip') && end && end.parentNode) {
+        const b = document.createElement('button');
+        b.id = 'callFlip'; b.type = 'button'; b.className = 'call-btn hidden'; b.title = 'Flip camera'; b.setAttribute('aria-label', 'Flip camera'); b.textContent = '🔄';
+        end.parentNode.insertBefore(b, end);
+        b.addEventListener('click', rtcFlipCamera);
+    }
+}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', rtcSetupCallUi); else rtcSetupCallUi();

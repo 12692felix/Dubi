@@ -697,11 +697,12 @@ function serveStatic(req, res, pathname) {
         return res.end();
     }
     let rel = decodeURIComponent(pathname); if (rel === '/') rel = '/index.html';
+    if (/^\/icons\/[\w.-]+$/.test(rel) && !fs.existsSync(path.join(CLIENT_DIR, rel))) rel = '/' + path.basename(rel);   // flat layout: icons sit next to index.html
     const file = path.normalize(path.join(CLIENT_DIR, rel));
     if (!file.startsWith(CLIENT_DIR + path.sep) || isPrivatePath(path.relative(CLIENT_DIR, file)) || !MIME[path.extname(file)]) { res.writeHead(404); return res.end('Not found'); }
     fs.readFile(file, (err, buf) => {
         if (err) { res.writeHead(404); return res.end('Not found'); }
-        res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': /^\/icons\//.test(rel) ? 'public, max-age=86400' : 'no-cache' });
+        res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': /^\/(icons\/|icon-[\w-]+\.png$|apple-touch-icon\.png$)/.test(rel) ? 'public, max-age=86400' : 'no-cache' });
         res.end(buf);
     });
 }

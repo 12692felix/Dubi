@@ -1,6 +1,6 @@
 // DUBI service worker: lets the app shell open offline. Never touches the API, sockets or media.
-const VERSION = 'dubi-shell-v18';
-const SHELL = ['./', 'index.html', 'style.css', 'net.js', 'crypto.js', 'media.js', 'panels.js', 'groups.js', 'rgroups.js', 'status.js', 'rstatus.js', 'calls.js', 'rtc.js', 'app.js', 'a11y.js', 'pwa.js', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png'];
+const VERSION = 'dubi-shell-v19';
+const SHELL = ['./', 'index.html', 'style.css', 'net.js', 'crypto.js', 'media.js', 'panels.js', 'groups.js', 'rgroups.js', 'status.js', 'rstatus.js', 'calls.js', 'rtc.js', 'app.js', 'a11y.js', 'pwa.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png', 'apple-touch-icon.png'];
 
 self.addEventListener('install', (e) => {
     e.waitUntil(caches.open(VERSION).then(c => Promise.all(SHELL.map(u => c.add(u).catch(() => null)))).then(() => self.skipWaiting()));
@@ -25,7 +25,7 @@ self.addEventListener('fetch', (e) => {
 self.addEventListener('push', (e) => {
     e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(list => {
         if (list.some(c => c.visibilityState === 'visible' && c.focused)) return;
-        return self.registration.showNotification('DUBI', { body: 'New message', tag: 'dubi-wake', renotify: true, icon: 'icons/icon-192.png', badge: 'icons/icon-192.png' });
+        return self.registration.showNotification('DUBI', { body: 'New message', tag: 'dubi-wake', renotify: true, icon: 'icon-192.png', badge: 'icon-192.png' });
     }));
 });
 self.addEventListener('notificationclick', (e) => {

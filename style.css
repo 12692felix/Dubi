@@ -1615,3 +1615,59 @@ body[data-tab="chats"] .fab { display: flex; }
 .cf-hint .link-btn { display: inline; padding: 0; }
 
 .cf-help { margin: 6px 2px 0; font-size: 12px; color: var(--text-muted); }
+
+/* =========================================
+   PHASE 23: CALL SCREEN, PHONE FIRST
+   - remote picture fills the screen, yours is a small card
+   - tap a card to swap, tap the big picture to hide/show controls, double-tap to fit/fill
+   - controls always fit the width of the screen
+   ========================================= */
+.call-screen { height: 100vh; height: 100dvh; overflow: hidden; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+#callRemote { position: absolute; inset: 0; z-index: 0; padding: 0; display: block; background: #000; cursor: pointer; overflow: hidden; }
+#callRemote video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; background: #000; }
+#callRemote.fit video, #callSelf.fit { object-fit: contain; }
+.call-screen.is-video.is-connected::before, .call-screen.is-video.is-connected::after { content: ''; position: absolute; left: 0; right: 0; z-index: 1; pointer-events: none; transition: opacity .25s; }
+.call-screen.is-video.is-connected::before { top: 0; height: 150px; background: linear-gradient(rgba(0,0,0,.55), transparent); }
+.call-screen.is-video.is-connected::after { bottom: 0; height: 190px; background: linear-gradient(transparent, rgba(0,0,0,.6)); }
+
+.call-screen.is-video.is-connected .call-center { top: calc(env(safe-area-inset-top, 0px) + 14px); left: 16px; right: 72px; }
+.call-screen.is-video.is-connected .call-center h2 { font-size: 20px; }
+.call-screen.is-video.is-connected .call-kind { margin: 2px 0 6px; }
+.call-screen.is-video.is-connected .call-state { font-size: 16px; }
+.call-min { z-index: 4; top: calc(env(safe-area-inset-top, 0px) + 10px); right: 12px; width: 40px; height: 40px; border-radius: 50%; background: rgba(0,0,0,.35); display: inline-flex; align-items: center; justify-content: center; }
+
+/* your card */
+#callSelf { position: absolute; z-index: 3; top: calc(env(safe-area-inset-top, 0px) + 62px); right: 12px; bottom: auto; left: auto; width: clamp(92px, 27vw, 150px); height: auto; aspect-ratio: 3 / 4; object-fit: cover; border: 2px solid rgba(255,255,255,.9); border-radius: 14px; box-shadow: 0 4px 18px rgba(0,0,0,.5); background: #000; cursor: pointer; }
+#callSelf.rear { transform: none; }
+@media (min-width: 761px) { #callSelf { top: auto; bottom: 120px; right: 24px; width: 220px; aspect-ratio: 4 / 3; } }
+
+/* swapped: your picture is big, theirs is the card */
+.call-screen.swap #callSelf { inset: 0; width: 100%; height: 100%; aspect-ratio: auto; border: 0; border-radius: 0; box-shadow: none; z-index: 0; }
+.call-screen.swap #callRemote { inset: auto; top: calc(env(safe-area-inset-top, 0px) + 62px); right: 12px; width: clamp(92px, 27vw, 150px); aspect-ratio: 3 / 4; z-index: 3; border: 2px solid rgba(255,255,255,.9); border-radius: 14px; box-shadow: 0 4px 18px rgba(0,0,0,.5); }
+.call-screen.swap #callRemote video { object-fit: cover; }
+@media (min-width: 761px) { .call-screen.swap #callRemote { top: auto; bottom: 120px; right: 24px; width: 220px; aspect-ratio: 4 / 3; } }
+
+/* controls: one row, shrinks to fit any screen width */
+.call-controls { left: 0; right: 0; justify-content: center; gap: clamp(6px, 2.2vw, 14px); padding: 0 12px; bottom: calc(22px + env(safe-area-inset-bottom, 0px)); flex-wrap: nowrap; }
+.call-controls .call-btn { flex: 0 1 56px; min-width: 0; width: auto; height: auto; aspect-ratio: 1 / 1; font-size: clamp(16px, 5vw, 22px); }
+#callAdd:disabled { display: none; }
+.call-screen { --ui-t: opacity .25s, transform .25s; }
+.call-controls, .call-center, .call-min { transition: var(--ui-t); }
+.call-screen.ui-off .call-controls { opacity: 0; pointer-events: none; transform: translateY(14px); }
+.call-screen.ui-off .call-center, .call-screen.ui-off .call-min { opacity: 0; pointer-events: none; }
+.call-screen.ui-off::before, .call-screen.ui-off::after { opacity: 0; }
+
+@media (max-height: 480px) {
+    .call-avatar { width: 88px; height: 88px; font-size: 36px; margin-bottom: 8px; }
+    .call-center h2 { font-size: 20px; }
+    .call-controls { bottom: 10px; }
+    #callSelf, .call-screen.swap #callRemote { top: 56px; aspect-ratio: 4 / 3; width: clamp(110px, 22vw, 170px); }
+}
+
+/* install banner */
+.install-banner { position: fixed; left: 12px; right: 12px; bottom: calc(12px + env(safe-area-inset-bottom, 0px)); z-index: 510; max-width: 420px; margin: 0 auto; display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 14px; background: #202c33; color: #fff; box-shadow: 0 8px 28px rgba(0,0,0,.4); font-size: 14px; }
+.install-banner img { width: 36px; height: 36px; border-radius: 8px; flex: none; }
+.install-banner span { flex: 1; line-height: 1.3; }
+.install-banner button { border: 0; border-radius: 18px; padding: 8px 14px; font-size: 14px; font-weight: 600; cursor: pointer; }
+.install-banner .ib-go { background: var(--primary-red); color: #fff; }
+.install-banner .ib-x { background: transparent; color: #aebac1; padding: 8px 10px; }
