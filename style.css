@@ -1680,3 +1680,8 @@ body[data-tab="chats"] .fab { display: flex; }
 #camera .cam-flip { position: absolute; right: 32px; bottom: calc(46px + env(safe-area-inset-bottom, 0px)); width: 54px; height: 54px; border: 0; border-radius: 50%; background: rgba(255,255,255,.18); color: #fff; font-size: 24px; cursor: pointer; z-index: 3; display: inline-flex; align-items: center; justify-content: center; }
 #camera .cam-flip.hidden { display: none; }
 #camera .cam-flip:active { background: rgba(255,255,255,.35); }
+
+/* ---- Phase 26: move chats between my devices ---- */
+.xfer-code { margin: 14px 0; padding: 14px 10px; text-align: center; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 34px; font-weight: 700; letter-spacing: 6px; color: var(--primary-red); background: var(--bg-hover, rgba(128,128,128,.12)); border-radius: 12px; user-select: all; }
+.xfer-input { text-align: center; font-size: 24px; letter-spacing: 6px; }
+.xfer .modal-btn { margin: 6px 6px 0 0; }

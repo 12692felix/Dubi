@@ -1051,3 +1051,180 @@ window.addEventListener('DOMContentLoaded', () => {
         showFlip();
     };
 });
+
+// ---------- move chat history to another of my devices (Phase 26) ----------
+// New device: shows a 6-digit code.  Old device (the one that has the chats): types the code, both screens show the same
+// check number, the old device confirms, and the history travels END-TO-END ENCRYPTED through the server (it only relays one blob).
+// The key comes from an ephemeral ECDH exchange, so the server cannot read the chats.  Merging reuses restoreBackup().
+const NETX = { enc: new TextEncoder() };
+const netXB64 = (u8) => { let s = ''; for (let i = 0; i < u8.length; i++) s += String.fromCharCode(u8[i]); return btoa(s); };
+const netXUn64 = (s) => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+const netXSleep = (ms) => new Promise(r => setTimeout(r, ms));
+const netXCat = (...parts) => { const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0)); let o = 0; parts.forEach(p => { out.set(p, o); o += p.length; }); return out; };
+
+async function netXKeypair() {
+    const kp = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']);
+    return { priv: kp.privateKey, pub: new Uint8Array(await crypto.subtle.exportKey('raw', kp.publicKey)) };
+}
+async function netXKey(priv, theirPubB64, id) {
+    const their = await crypto.subtle.importKey('raw', netXUn64(theirPubB64), { name: 'ECDH', namedCurve: 'P-256' }, false, []);
+    const bits = await crypto.subtle.deriveBits({ name: 'ECDH', public: their }, priv, 256);
+    const hk = await crypto.subtle.importKey('raw', bits, 'HKDF', false, ['deriveKey']);
+    return crypto.subtle.deriveKey({ name: 'HKDF', hash: 'SHA-256', salt: NETX.enc.encode(id), info: NETX.enc.encode('dubi-transfer-v1') }, hk, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+}
+// 8-digit check number both people can compare. A server that swapped keys in between would make the two numbers differ.
+async function netXSas(pubNew, pubOld) {
+    const h = new Uint8Array(await crypto.subtle.digest('SHA-256', netXCat(pubNew, pubOld)));
+    const n = (((h[0] << 24) | (h[1] << 16) | (h[2] << 8) | h[3]) >>> 0) % 100000000;
+    const s = String(n).padStart(8, '0');
+    return s.slice(0, 4) + ' ' + s.slice(4);
+}
+async function netXGzip(u8) {
+    if (typeof CompressionStream === 'undefined') return { flag: 0, data: u8 };
+    const cs = new CompressionStream('gzip'), w = cs.writable.getWriter();
+    w.write(u8).catch(() => {}); w.close().catch(() => {});
+    return { flag: 1, data: new Uint8Array(await new Response(cs.readable).arrayBuffer()) };
+}
+async function netXGunzip(u8, max) {
+    const ds = new DecompressionStream('gzip'), w = ds.writable.getWriter();
+    w.write(u8).catch(() => {}); w.close().catch(() => {});
+    const rd = ds.readable.getReader(), parts = []; let n = 0;
+    for (;;) { const { done, value } = await rd.read(); if (done) break; n += value.length; if (n > max) { rd.cancel().catch(() => {}); throw new Error('too_big'); } parts.push(value); }
+    return netXCat(...parts);
+}
+async function netXSeal(key, id, obj) {
+    const z = await netXGzip(NETX.enc.encode(JSON.stringify(obj)));
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: NETX.enc.encode(id) }, key, netXCat(Uint8Array.of(z.flag), z.data)));
+    return netXCat(iv, ct);
+}
+async function netXOpen(key, id, buf) {
+    const u = new Uint8Array(buf);
+    if (u.length < 30) throw new Error('bad_blob');
+    const plain = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: u.slice(0, 12), additionalData: NETX.enc.encode(id) }, key, u.slice(12)));
+    const body = plain[0] === 1 ? await netXGunzip(plain.slice(1), 60 * 1024 * 1024) : plain.slice(1);
+    return JSON.parse(new TextDecoder().decode(body));
+}
+// the other device is mine, but still: drop prototype-poisoning keys and absurd sizes before anything touches the chat list
+function netXClean(v, depth) {
+    if (depth > 10) return null;
+    if (typeof v === 'string') return v.length > 40000 ? v.slice(0, 40000) : v;
+    if (Array.isArray(v)) return v.slice(0, 60000).map(x => netXClean(x, depth + 1));
+    if (v && typeof v === 'object') {
+        const o = {};
+        Object.keys(v).slice(0, 200).forEach(k => { if (k !== '__proto__' && k !== 'constructor' && k !== 'prototype') o[k] = netXClean(v[k], depth + 1); });
+        return o;
+    }
+    return v;
+}
+async function netApiBin(method, path, body, retried) {
+    if (NET.auth && netJwtExp(NET.auth.accessToken) - Date.now() < 20000 && !retried) await netRefresh();
+    const headers = { Authorization: 'Bearer ' + NET.auth.accessToken };
+    if (body) headers['Content-Type'] = 'application/octet-stream';
+    const r = await fetch(path, { method, headers, body });
+    if (r.status === 401 && !retried) { await netRefresh(); return netApiBin(method, path, body, true); }
+    if (!r.ok) { let d = {}; try { d = await r.json(); } catch (e) { /* empty */ } const err = new Error(d.error || 'request_failed'); err.status = r.status; throw err; }
+    return method === 'GET' ? r.arrayBuffer() : r.json();
+}
+
+function netXModal(title, onCancel) {
+    const body = document.createElement('div');
+    body.className = 'xfer';
+    const set = (html) => { body.innerHTML = html; };
+    openModal({ title, body, buttons: [{ label: 'Cancel', kind: 'plain', onClick: onCancel }] });
+    const done = () => { const b = document.querySelector('#modal .modal-btn'); if (b) b.textContent = 'Done'; };
+    return { body, set, done };
+}
+const netXMsgCount = () => chats.reduce((n, c) => n + c.messages.length, 0);
+const netXOk = () => !!(NET.real && window.crypto && crypto.subtle);
+
+// ----- on the NEW device -----
+async function netXferGet() {
+    if (!netXOk()) { showToast('This needs a signed-in account and https:// or localhost'); return; }
+    let stop = false, id = null;
+    const m = netXModal('Get chats from another device', () => { stop = true; if (id) netApi('DELETE', '/api/transfer/' + id).catch(() => {}); });
+    const fail = (t) => { stop = true; m.set(`<p class="modal-text">${escapeHtml(t)}</p>`); m.done(); };
+    try {
+        const kp = await netXKeypair();
+        const r = await netApi('POST', '/api/transfer', { pub: netXB64(kp.pub) });
+        id = r.id;
+        m.set('<p class="modal-text">On the device that has your chats, open <b>Profile → Send chats to another device</b> and enter this code:</p>' +
+            `<div class="xfer-code">${r.code.slice(0, 3)} ${r.code.slice(3)}</div><p class="modal-text sec-note">Waiting for the other device. The code works for 10 minutes.</p>`);
+        let shown = false;
+        const until = Date.now() + 10 * 60 * 1000;
+        while (!stop && Date.now() < until) {
+            await netXSleep(1800);
+            if (stop) return;
+            const s = await netApi('GET', '/api/transfer/' + id);
+            if (s.state !== 'waiting' && !shown) {
+                shown = true;
+                const sas = await netXSas(kp.pub, netXUn64(s.pubOld));
+                m.set('<p class="modal-text">Check that the other device shows the <b>same number</b>. If it does, confirm there.</p>' +
+                    `<div class="xfer-code">${sas}</div><p class="modal-text sec-note">If the numbers differ, press Cancel and try again.</p>`);
+            }
+            if (s.state === 'ready') {
+                const gid = id; id = null;
+                m.set('<p class="modal-text">Importing your chats…</p>');
+                const buf = await netApiBin('GET', '/api/transfer/' + gid + '/data');
+                const key = await netXKey(kp.priv, s.pubOld, gid);
+                const data = netXClean(await netXOpen(key, gid, buf), 0);
+                if (!data || data.mode !== 'real' || data.account !== NET.auth.user.id || !Array.isArray(data.chats)) { fail('That data does not belong to this account.'); return; }
+                const before = netXMsgCount();
+                restoreBackup(data);
+                const added = netXMsgCount() - before;
+                m.set(`<p class="modal-text">✅ Done. ${added ? `${added} message${added === 1 ? '' : 's'} added from your other device.` : 'Nothing new was found: you already had these chats.'}</p>` +
+                    '<p class="modal-text sec-note">New messages now arrive on both devices. Status updates and call history are not part of the transfer.</p>');
+                m.done();
+                return;
+            }
+        }
+        if (!stop) fail('The code expired. Start again to get a new one.');
+    } catch (e) { fail(e && e.status === 429 ? 'Too many attempts. Try again in a while.' : 'Something went wrong. Check your connection and try again.'); }
+}
+
+// ----- on the OLD device (it has the chats) -----
+function netXferSend() {
+    if (!netXOk()) { showToast('This needs a signed-in account and https:// or localhost'); return; }
+    let stop = false, id = null;
+    const m = netXModal('Send chats to another device', () => { stop = true; if (id) netApi('DELETE', '/api/transfer/' + id).catch(() => {}); });
+    const fail = (t) => { stop = true; m.set(`<p class="modal-text">${escapeHtml(t)}</p>`); m.done(); };
+    const askCode = (err) => {
+        m.set('<p class="modal-text">On the new device open <b>Profile → Get chats from another device</b>, then type the 6-digit code it shows.</p>' +
+            '<input class="field xfer-input" id="xferCode" inputmode="numeric" maxlength="7" autocomplete="off" placeholder="000 000">' +
+            `<div class="form-error">${err ? escapeHtml(err) : ''}</div><button type="button" class="modal-btn primary xfer-go">Continue</button>`);
+        const input = m.body.querySelector('#xferCode'), go = m.body.querySelector('.xfer-go');
+        input.focus();
+        input.addEventListener('keydown', (e) => { if (e.key === 'Enter') go.click(); });
+        go.addEventListener('click', async () => {
+            const code = input.value.replace(/\D/g, '');
+            if (code.length !== 6) { askCode('Enter the 6 digits shown on the other device.'); return; }
+            go.disabled = true;
+            try {
+                let t;
+                try { t = await netApi('GET', '/api/transfer/lookup?code=' + code); }
+                catch (e) { askCode(e.status === 429 ? 'Too many tries. Wait a while.' : 'That code was not found. Check it, or start again on the other device.'); return; }
+                id = t.id;
+                const kp = await netXKeypair();
+                await netApi('POST', '/api/transfer/' + id + '/offer', { pub: netXB64(kp.pub) });
+                const sas = await netXSas(netXUn64(t.pub), kp.pub);
+                m.set('<p class="modal-text">Does the other device show this same number?</p>' +
+                    `<div class="xfer-code">${sas}</div>` +
+                    '<button type="button" class="modal-btn primary xfer-yes">Yes, send my chats</button> <button type="button" class="modal-btn plain xfer-no">No</button>');
+                m.body.querySelector('.xfer-no').addEventListener('click', () => { netApi('DELETE', '/api/transfer/' + id).catch(() => {}); id = null; fail('Cancelled. Nothing was sent.'); });
+                m.body.querySelector('.xfer-yes').addEventListener('click', async () => {
+                    const yes = m.body.querySelector('.xfer-yes'); yes.disabled = true;
+                    m.set('<p class="modal-text">Encrypting and sending…</p>');
+                    try {
+                        const key = await netXKey(kp.priv, t.pub, id);
+                        const data = { mode: 'real', account: NET.auth.user.id, exportedAt: Date.now(), chats: JSON.parse(JSON.stringify(chats)) };
+                        const blob = await netXSeal(key, id, data);
+                        await netApiBin('POST', '/api/transfer/' + id + '/data', blob);
+                        id = null;
+                        m.set(`<p class="modal-text">✅ Sent ${data.chats.length} chat${data.chats.length === 1 ? '' : 's'}. The other device is importing them now.</p>`); m.done();
+                    } catch (e) { fail(e && e.message === 'too_large' ? 'Your history is too big to send this way. Use Back up chats instead.' : 'Sending failed. Start again.'); }
+                });
+            } catch (e) { fail('Something went wrong. Check your connection and try again.'); }
+        });
+    };
+    askCode('');
+}

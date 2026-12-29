@@ -616,6 +616,79 @@ route('PUT', /^\/api\/blocks$/, async (req, res, a) => {
     peersOf(a.user.id).forEach(pid => { const o = db.users[pid]; if (!o) return; sendTo(pid, presenceFor(o, a.user)); sendTo(a.user.id, presenceFor(a.user, o)); });
     json(res, 200, { ok: true, count: a.user.blocked.length });
 });
+// ---------- chat history transfer between my own devices (Phase 26) ----------
+// The server is only a relay: two ephemeral public keys and ONE opaque, end-to-end encrypted blob, held in memory for a few minutes
+// and deleted after the first download. It cannot read the chats, and nothing is written to disk.
+const transfers = new Map();   // id -> { id, user, code, pubNew, pubOld, blob, ts }
+const XFER_TTL = 10 * 60 * 1000, XFER_MAX_BYTES = 24 * 1024 * 1024, XFER_MAX_TOTAL = 96 * 1024 * 1024, XFER_MAX_COUNT = 50;
+const XFER_ID = /^[\w-]{6,40}$/;
+const isPub = (v) => typeof v === 'string' && v.length === 88 && /^[A-Za-z0-9+\/]{87}=$/.test(v);   // raw P-256 public key, base64
+function purgeTransfers() { const now = Date.now(); transfers.forEach((t, id) => { if (now - t.ts > XFER_TTL) transfers.delete(id); }); }
+setInterval(purgeTransfers, 60000).unref();
+const xferOwn = (a, id) => { purgeTransfers(); const t = transfers.get(id); return t && t.user === a.user.id ? t : null; };
+route('POST', /^\/api\/transfer$/, async (req, res, a) => {
+    const b = await readBody(req);
+    if (!isPub(b.pub)) return json(res, 400, { error: 'bad_key' });
+    if (!limit('xfer:' + a.user.id, 10, 3600000)) return json(res, 429, { error: 'too_many_requests' });
+    purgeTransfers();
+    transfers.forEach((t, id) => { if (t.user === a.user.id) transfers.delete(id); });   // one pairing at a time per person
+    if (transfers.size >= XFER_MAX_COUNT) return json(res, 503, { error: 'busy' });
+    let code; do { code = String(crypto.randomInt(0, 1000000)).padStart(6, '0'); } while ([...transfers.values()].some(t => t.user === a.user.id && t.code === code));
+    const id = A.newId(12);
+    transfers.set(id, { id, user: a.user.id, code, pubNew: b.pub, pubOld: null, blob: null, ts: Date.now() });
+    json(res, 200, { id, code, expiresIn: XFER_TTL });
+});
+route('GET', /^\/api\/transfer\/lookup$/, async (req, res, a, m, url) => {
+    if (!limit('xferl:' + a.user.id, 20, 3600000)) return json(res, 429, { error: 'too_many_requests' });
+    purgeTransfers();
+    const code = String(url.searchParams.get('code') || '').replace(/\D/g, '');
+    const t = [...transfers.values()].find(x => x.user === a.user.id && x.code === code && !x.pubOld);
+    if (!t) return json(res, 404, { error: 'not_found' });
+    json(res, 200, { id: t.id, pub: t.pubNew });
+});
+route('POST', /^\/api\/transfer\/([\w-]{6,40})\/offer$/, async (req, res, a, m) => {
+    const t = xferOwn(a, m[1]), b = await readBody(req);
+    if (!t) return json(res, 404, { error: 'not_found' });
+    if (t.pubOld) return json(res, 409, { error: 'already_offered' });
+    if (!isPub(b.pub)) return json(res, 400, { error: 'bad_key' });
+    t.pubOld = b.pub;
+    json(res, 200, { ok: true });
+});
+route('GET', /^\/api\/transfer\/([\w-]{6,40})$/, async (req, res, a, m) => {
+    const t = xferOwn(a, m[1]);
+    if (!t) return json(res, 404, { error: 'not_found' });
+    json(res, 200, { state: t.blob ? 'ready' : t.pubOld ? 'offered' : 'waiting', pubOld: t.pubOld });
+});
+route('DELETE', /^\/api\/transfer\/([\w-]{6,40})$/, async (req, res, a, m) => {
+    if (xferOwn(a, m[1])) transfers.delete(m[1]);
+    json(res, 200, { ok: true });
+});
+async function handleTransferPut(req, res, a, id) {
+    const t = xferOwn(a, id);
+    if (!t) return json(res, 404, { error: 'not_found' });
+    if (!t.pubOld || t.blob) return json(res, 409, { error: 'bad_state' });
+    const len = +req.headers['content-length'];
+    if (!len) return json(res, 411, { error: 'length_required' });
+    if (len > XFER_MAX_BYTES) return json(res, 413, { error: 'too_large' });
+    let held = 0; transfers.forEach(x => { if (x.blob) held += x.blob.length; });
+    if (held + len > XFER_MAX_TOTAL) return json(res, 503, { error: 'busy' });
+    const chunks = []; let n = 0;
+    await new Promise((ok, bad) => {
+        req.on('data', c => { n += c.length; if (n > XFER_MAX_BYTES || n > len) { bad(new Error('too_large')); req.destroy(); } else chunks.push(c); });
+        req.on('end', ok); req.on('error', bad);
+    });
+    if (n !== len) return json(res, 400, { error: 'incomplete' });
+    t.blob = Buffer.concat(chunks); t.ts = Date.now();
+    json(res, 200, { ok: true });
+}
+function handleTransferGet(res, a, id) {
+    const t = xferOwn(a, id);
+    if (!t || !t.blob) return json(res, 404, { error: 'not_found' });
+    const blob = t.blob;
+    res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': blob.length, 'Cache-Control': 'no-store' });
+    res.end(blob, () => transfers.delete(id));   // one download, then it is gone
+}
+
 route('GET', /^\/api\/ice$/, async (req, res, a) => {
     const servers = [];
     if (STUN && STUN !== 'none') servers.push({ urls: STUN.split(',') });
@@ -717,6 +790,11 @@ const server = http.createServer(async (req, res) => {
             if (mm && ((req.method === 'POST' && !mm[1]) || (req.method === 'GET' && mm[1]))) {
                 const au = authUser(req); if (!au) return json(res, 401, { error: 'unauthorized' });
                 return mm[1] ? handleDownload(req, res, au, mm[1]) : await handleUpload(req, res, au);
+            }
+            const tx = /^\/api\/transfer\/([\w-]{6,40})\/data$/.exec(url.pathname);
+            if (tx && (req.method === 'POST' || req.method === 'GET')) {
+                const au = authUser(req); if (!au) return json(res, 401, { error: 'unauthorized' });
+                return req.method === 'POST' ? await handleTransferPut(req, res, au, tx[1]) : handleTransferGet(res, au, tx[1]);
             }
             const r = routes.find(r => r.method === req.method && r.re.test(url.pathname));
             if (!r) return json(res, 404, { error: 'not_found' });

@@ -393,6 +393,10 @@ function openSettings() {
         body.appendChild(rowItem('💬', 'Chats', 'Theme, wallpaper, font size, Enter key', openChatSettings));
         body.appendChild(rowItem('💾', 'Back up chats', 'Save an encrypted copy of your chats', openBackupExport));
         body.appendChild(rowItem('📥', 'Restore chats', 'Load an encrypted backup file', openBackupRestore));
+        if (NET.real) {
+            body.appendChild(rowItem('📲', 'Get chats from another device', 'Bring your chat history to this device with a code', netXferGet));
+            body.appendChild(rowItem('📤', 'Send chats to another device', 'Send this device\'s history to a new device', netXferSend));
+        }
         body.appendChild(rowItem('🔔', 'Notifications', 'Sounds, desktop alerts, previews', openNotificationSettings));
         body.appendChild(rowItem('⌨️', 'Keyboard shortcuts', '', openShortcuts));
         body.appendChild(rowItem('❓', 'Help', 'About DUBI', openHelp));
