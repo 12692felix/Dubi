@@ -386,7 +386,7 @@ function handleCall(ws, d) {
             return callMsg(peer, { op: 'signal', callId: id, data: d.data });
         case 'media':
             if (c.state !== 'connected') return;
-            return callMsg(peer, { op: 'media', callId: id, muted: !!d.muted, camera: !!d.camera });
+            return callMsg(peer, { op: 'media', callId: id, muted: !!d.muted, camera: !!d.camera, sharing: !!d.sharing });
     }
 }
 function callOnConnect(me, ws) {       // a (re)connecting device learns about the call in progress

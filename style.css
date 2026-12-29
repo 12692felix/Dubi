@@ -1568,7 +1568,9 @@ mark { background: #ffe082; color: inherit; border-radius: 2px; padding: 0 1px; 
     .chat-header { padding-left: 4px; }
     .chat-header-left { min-width: 0; }
     .chat-header-info h2, #chatStatus { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    #chatVideoBtn, #chatSearchBtn { display: none; }          /* reachable from the ⋮ menu; keeps the header uncluttered */
+    #chatSearchBtn { display: none; }                         /* search is in the ⋮ menu; the video call button stays in the header */
+    .chat-header .header-icons { gap: 2px; }
+    .chat-header .header-icons [role="button"], .chat-header .header-icons .icon-btn { min-width: 40px; }
     .messages { padding: 12px 10px; }
     .unread-divider { margin-left: -10px; margin-right: -10px; }
     .bubble, .message-bubble { max-width: 86%; }
@@ -1671,3 +1673,10 @@ body[data-tab="chats"] .fab { display: flex; }
 .install-banner button { border: 0; border-radius: 18px; padding: 8px 14px; font-size: 14px; font-weight: 600; cursor: pointer; }
 .install-banner .ib-go { background: var(--primary-red); color: #fff; }
 .install-banner .ib-x { background: transparent; color: #aebac1; padding: 8px 10px; }
+
+/* ---- Phase 25: shared screen shown whole, camera switch, header video icon ---- */
+#callRemote.sharing video { object-fit: contain; }
+#callSelf.screen { transform: none; object-fit: contain; background: #111; }
+#camera .cam-flip { position: absolute; right: 32px; bottom: calc(46px + env(safe-area-inset-bottom, 0px)); width: 54px; height: 54px; border: 0; border-radius: 50%; background: rgba(255,255,255,.18); color: #fff; font-size: 24px; cursor: pointer; z-index: 3; display: inline-flex; align-items: center; justify-content: center; }
+#camera .cam-flip.hidden { display: none; }
+#camera .cam-flip:active { background: rgba(255,255,255,.35); }

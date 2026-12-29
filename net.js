@@ -1006,3 +1006,48 @@ let netInstallEvent = null;
     const ios = /iphone|ipad|ipod/i.test(navigator.userAgent) && !window.MSStream;
     if (ios && !standalone()) window.addEventListener('load', () => setTimeout(() => showBanner('To install: tap Share, then "Add to Home Screen".'), 4000));
 })();
+
+
+// ---------- attachment camera: switch between front and rear camera (Phase 25) ----------
+window.addEventListener('DOMContentLoaded', () => {
+    if (typeof openCamera !== 'function' || !document.getElementById('camera')) return;
+    let facing = 'user';
+    const getCam = async (mode) => {
+        const size = { width: { ideal: 1920 }, height: { ideal: 1080 } };
+        try { return await navigator.mediaDevices.getUserMedia({ video: Object.assign({ facingMode: { exact: mode } }, size) }); }
+        catch (e) {
+            if (e && (e.name === 'NotAllowedError' || e.name === 'SecurityError')) throw e;
+            return navigator.mediaDevices.getUserMedia({ video: Object.assign({ facingMode: mode }, size) });   // single-camera laptop: just use it
+        }
+    };
+    async function showFlip() {
+        const box = document.getElementById('camera');
+        let b = document.getElementById('camFlip');
+        if (!b) {
+            b = document.createElement('button');
+            b.id = 'camFlip'; b.type = 'button'; b.className = 'cam-flip hidden'; b.title = 'Switch camera'; b.setAttribute('aria-label', 'Switch camera'); b.textContent = '🔄';
+            box.appendChild(b);
+            b.addEventListener('click', async () => {
+                const next = facing === 'user' ? 'environment' : 'user';
+                if (camStream) camStream.getTracks().forEach(t => t.stop());   // phones open one camera at a time
+                try { camStream = await getCam(next); facing = next; }
+                catch (e) {
+                    try { camStream = await getCam(facing); showToast('Could not switch camera'); }
+                    catch (e2) { closeCamera(); showToast('Camera stopped'); return; }
+                }
+                document.getElementById('camVideo').srcObject = camStream;
+            });
+        }
+        let multi = false;
+        try { multi = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput').length > 1; } catch (e) { /* ignore */ }
+        b.classList.toggle('hidden', !multi);
+    }
+    window.openCamera = async function () {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { showToast('Camera is not available in this browser'); return; }
+        facing = 'user';
+        try { camStream = await getCam(facing); } catch (e) { showToast('Camera access was blocked or no camera was found'); return; }
+        document.getElementById('camVideo').srcObject = camStream;
+        document.getElementById('camera').classList.remove('hidden');
+        showFlip();
+    };
+});

@@ -67,7 +67,7 @@ async function rtcCreatePc(polite) {
 }
 
 function rtcSignal(data) { if (call && call.real) netSend2({ t: 'call', op: 'signal', callId: call.id, data }); }
-function rtcSendMedia() { if (call && call.real) netSend2({ t: 'call', op: 'media', callId: call.id, muted: call.muted, camera: call.camera || call.sharing }); }
+function rtcSendMedia() { if (call && call.real) netSend2({ t: 'call', op: 'media', callId: call.id, muted: call.muted, camera: call.camera || call.sharing, sharing: !!call.sharing }); }
 
 async function rtcNegotiate() {
     const pc = RTC.pc;
@@ -161,7 +161,7 @@ async function rtcOnEvent(d) {
             break;
         case 'signal': if (call && call.id === d.callId) rtcQueueSignal(d.data); break;
         case 'media':
-            if (call && call.id === d.callId) { call.peerMuted = !!d.muted; call.peerCamOff = !d.camera; rtcUpdateRemoteVideo(); }
+            if (call && call.id === d.callId) { call.peerMuted = !!d.muted; call.peerCamOff = !d.camera; call.peerSharing = !!d.sharing; rtcUpdateRemoteVideo(); }
             break;
         case 'ended': rtcFinish(d.record); break;
         case 'active':   // after a reload / reconnect: the server thinks I'm in a call
@@ -243,6 +243,7 @@ function rtcUpdateRemoteVideo() {
     if (!call || !call.real || !RTC.remote) return;
     call.remoteVideo = !call.peerCamOff && RTC.remote.getVideoTracks().some(t => t.readyState === 'live' && !t.muted);
     renderCallScreen();
+    const rm = $('callRemote'); if (rm) rm.classList.toggle('sharing', !!call.peerSharing);   // a shared screen is shown whole, never cropped
     rtcCheckSwap(); rtcUiPoke();
 }
 
@@ -251,6 +252,7 @@ function rtcAttachSelf() {
     const track = call && call.sharing ? RTC.screenTrack : (call && call.camera ? RTC.camTrack : null);
     if (track) { v.srcObject = new MediaStream([track]); v.classList.remove('hidden'); }
     else { v.srcObject = null; v.classList.add('hidden'); }
+    v.classList.toggle('screen', !!(call && call.sharing));   // your screen is not a selfie: no mirroring
     rtcCheckSwap(); rtcUpdateFlip();
 }
 
@@ -282,8 +284,11 @@ async function rtcToggleCamera() {
 async function rtcToggleShare() {
     if (!call.sharing) {
         let track;
-        try { track = (await navigator.mediaDevices.getDisplayMedia({ video: true })).getVideoTracks()[0]; }
-        catch (e) { showToast('Screen sharing is not available or was cancelled'); return; }
+        if (!rtcCanShare()) { showToast('This browser cannot share its screen. Use DUBI on a computer to share your screen.'); return; }
+        try {
+            track = (await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 15, max: 30 } }, audio: false, selfBrowserSurface: 'exclude', surfaceSwitching: 'include' })).getVideoTracks()[0];
+            try { track.contentHint = 'detail'; } catch (e2) { /* text stays sharp */ }
+        } catch (e) { if (!e || e.name !== 'NotAllowedError') showToast('Screen sharing is not available'); return; }   // NotAllowedError = you closed the picker
         RTC.screenTrack = track; call.sharing = true;
         track.onended = () => { if (call && call.sharing) rtcToggleShare(); };
         if (RTC.vsender) await RTC.vsender.replaceTrack(track); else RTC.vsender = RTC.pc.addTrack(track, RTC.local);
@@ -457,7 +462,10 @@ async function rtcFlipCamera() {
     rtcAttachSelf();
 }
 
+const rtcCanShare = () => !!(navigator.mediaDevices && typeof navigator.mediaDevices.getDisplayMedia === 'function');
+
 function rtcSetupCallUi() {
+    if (!rtcCanShare() && $('callShare')) $('callShare').classList.add('hidden');   // phone browsers cannot share their screen: no dead button
     const s = $('callScreen'), self = $('callSelf'), rem = $('callRemote'), end = $('callEnd');
     if (!s || !self || !rem) return;
     const real = () => call && call.real;
